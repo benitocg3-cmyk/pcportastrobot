@@ -35,6 +35,7 @@ if (-not (Test-Path -LiteralPath $clang)) {
     if (-not (Test-Path -LiteralPath $clang)) { throw 'LLVM extraction did not produce bin/clang-cl.exe' }
 }
 $llvmBin = Split-Path -Parent $clang
+if ($env:GITHUB_ENV) { [IO.File]::AppendAllText($env:GITHUB_ENV, "ASTRO_LLVM_READY=true`n") }
 $env:Path = $llvmBin + ';' + $env:Path
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
 $vsRoot = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
@@ -49,6 +50,15 @@ foreach ($line in $environmentLines) {
     }
 }
 $env:Path = $llvmBin + ';' + $env:Path
+$glslangArchive = Join-Path $work 'glslang-16.6.0-windows-x86_64-release.zip'
+Invoke-WebRequest -Uri 'https://github.com/KhronosGroup/glslang/releases/download/16.6.0/glslang-16.6.0-windows-x86_64-release.zip' -OutFile $glslangArchive
+if ((Get-FileHash -LiteralPath $glslangArchive -Algorithm SHA256).Hash -ine '82bf434e69b9bb4829de7e2b4bc2c5e7a7861e53d66cf75e5cc70f5f694a8d9b') {
+    throw 'glslang archive checksum mismatch'
+}
+$glslangDirectory = Join-Path $work 'glslang'
+Expand-Archive -LiteralPath $glslangArchive -DestinationPath $glslangDirectory
+$glslangPrograms = @(Get-ChildItem -LiteralPath $glslangDirectory -Recurse -File -Filter glslang.exe)
+if ($glslangPrograms.Count -ne 1) { throw 'Expected one pinned glslang executable' }
 $source = Join-Path $work 'source'
 $pin = '744705ee1df4b0acb1af382ff5c32ca4a20aa5f7'
 Checkout-Pinned 'Jetsku/KytyPS5' $pin $source @()
@@ -80,6 +90,7 @@ New-Item -ItemType Junction -Path $sourceAlias -Target $source | Out-Null
 $build = Join-Path $work 'build'
 $cmakeArgs = @('-S', $sourceAlias, '-B', $build, '-G', 'Ninja',
     '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_POLICY_VERSION_MINIMUM=3.5',
+    "-DKYTY_GLSLANG_VALIDATOR=$($glslangPrograms[0].FullName.Replace('\','/'))",
     "-DCMAKE_C_COMPILER=$($clang.Replace('\','/'))", "-DCMAKE_CXX_COMPILER=$($clang.Replace('\','/'))",
     "-DCMAKE_LINKER=$(($llvmBin + '\lld-link.exe').Replace('\','/'))",
     "-DCMAKE_AR=$(($llvmBin + '\llvm-lib.exe').Replace('\','/'))",
@@ -122,7 +133,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Cannot record source tree' }
 $submodules = & git -C $source submodule status --recursive
 $manifest = [ordered]@{
     source_repository = 'Jetsku/KytyPS5'; source_base = $pin; patched_tree = $tree
-    fork_commit = $env:GITHUB_SHA; compiler = 'LLVM 22.1.3 clang-cl'; pgo = 'u59-int21-1.profdata'
+    fork_commit = $env:GITHUB_SHA; compiler = 'LLVM 22.1.3 clang-cl'; glslang = '16.6.0'; pgo = 'u59-int21-1.profdata'
     ngx_streamline_commit = '625db07d4bca5abc67d781c42af7e7fb0761f1b6'
     fidelityfx_commit = '7539ae8b6568ad29ed78a753404351daf3b5cca7'
     dlss = $true; streamline = $true; fsr = $true; xess = 'preserved canonical source'
