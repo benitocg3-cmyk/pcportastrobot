@@ -1,0 +1,48 @@
+{
+  "description": "Engine-only RVAs from local CPU profiling; no game addresses or raw trace data. Resolve only when code and unwind layout match.",
+  "required_sections": {
+    ".text": {
+      "rva": 4096,
+      "virtual_size": 18302358,
+      "raw_sha256": "e2e854a8beb63aa5b64307fe48de51870668b6cb51ed31a1416627525d41149d"
+    },
+    ".pdata": {
+      "rva": 53100544,
+      "virtual_size": 436152,
+      "raw_sha256": "adbe881b991dfe6b2205dc34a7408df3adc5250e04fc20118edd0af6a88f82e0"
+    }
+  },
+  "rvas": [
+    "0x3fc08",
+    "0x41c67",
+    "0x45fdb",
+    "0xa0a6b",
+    "0xa0b46",
+    "0xa4805",
+    "0x219e34",
+    "0x21a470",
+    "0x23e5dc",
+    "0xda564e",
+    "0xda9ff0",
+    "0xdd2c31",
+    "0xdd4151",
+    "0xde2451",
+    "0xe24413",
+    "0xe932f9",
+    "0xe93520",
+    "0xe9708d",
+    "0xe98c84",
+    "0xe9c01b",
+    "0xedcbd7",
+    "0xeeaec3",
+    "0xef1343",
+    "0xf02adb",
+    "0xf09992",
+    "0xf1db75",
+    "0xf2a83e",
+    "0xf6a731",
+    "0xfa8ede",
+    "0xfec14e",
+    "0x1038fda"
+  ]
+}
