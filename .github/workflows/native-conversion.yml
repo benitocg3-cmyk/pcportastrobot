@@ -1,0 +1,45 @@
+name: Native Windows conversion
+on:
+  pull_request:
+    paths:
+      - 'Source/anyps5/**'
+      - 'Tools/build-native-converter.ps1'
+      - 'Tools/release/package-native-conversion.ps1'
+      - 'Tests/compare_native_tls_reports.py'
+      - '.github/workflows/native-conversion.yml'
+      - '.gitattributes'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows-converter:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Build baseline and candidate converters and execute synthetic conversions
+        run: ./Tools/build-native-converter.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Native-Windows-converter
+          path: Build/native-converter/artifact/**
+          if-no-files-found: error
+      - name: Package complete installer files with the new converter
+        run: ./Tools/release/package-native-conversion.ps1 -Converter Build/native-converter/artifact/relinker.exe -OutDirectory Build/native-conversion-preview
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AstroHybrid-NativeConversion-Windows-x64
+          path: Build/native-conversion-preview/**
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-conversion-diagnostics
+          path: |
+            Build/native-converter/*.json
+            Build/native-converter/build/Testing/Temporary/LastTest.log
+            Build/native-converter/build/Testing/Temporary/LastTestsFailed.log
+          if-no-files-found: ignore
