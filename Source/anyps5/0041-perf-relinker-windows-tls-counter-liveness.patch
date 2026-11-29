@@ -17,14 +17,12 @@ diff --git a/core/relinker/elfpatcher/src/windows/WindowsTlsBuilder.cpp b/core/r
  };
  
  struct GsTrap {
-@@ -50,6 +51,77 @@
+@@ -50,6 +51,75 @@
  
  bool isAluReadOpcode(std::uint8_t opcode) {
      return opcode == 0x03 || opcode == 0x0b || opcode == 0x13 || opcode == 0x1b || opcode == 0x23 || opcode == 0x2b || opcode == 0x33 || opcode == 0x3b;
 +}
 +
-+// Only inspect a short, decoded straight-line path. Unknown instructions, control flow,
-+// partial writes and any read of RCX (including effective addresses) retain the old stub.
 +bool counterOverwrittenBeforeUse(const std::vector<std::uint8_t>& source,
 +                                const Domain::ProgramHeader& header, std::uint64_t address,
 +                                const std::set<Domain::VirtualAddress>& instructions,
@@ -46,7 +44,7 @@ diff --git a/core/relinker/elfpatcher/src/windows/WindowsTlsBuilder.cpp b/core/r
 +        const auto rex = info.RexPrefix;
 +        if (!info.IsTwoByteOpcode && opcode >= 0xb8 && opcode <= 0xbf) {
 +            if (((opcode - 0xb8) | ((rex & 1) << 3)) == 1)
-+                return true; // MOV to ECX zero-extends, or MOV to RCX.
++                return true;
 +        } else if (!info.IsTwoByteOpcode && info.HasModRm &&
 +                   (opcode == 0x8b || opcode == 0x89 || opcode == 0x8d || opcode == 0xc7 || opcode == 0x31 || opcode == 0x33)) {
 +            const auto mod = info.ModRmByte >> 6;
@@ -66,7 +64,7 @@ diff --git a/core/relinker/elfpatcher/src/windows/WindowsTlsBuilder.cpp b/core/r
 +            if (addressReadsCounter)
 +                return false;
 +            if ((opcode == 0x31 || opcode == 0x33) && mod == 3 && reg == 1 && rm == 1)
-+                return true; // XOR ECX,ECX / RCX,RCX does not depend on the old value.
++                return true;
 +            if (opcode == 0x8b || opcode == 0x8d) {
 +                if (mod == 3 && rm == 1)
 +                    return false;
@@ -95,7 +93,7 @@ diff --git a/core/relinker/elfpatcher/src/windows/WindowsTlsBuilder.cpp b/core/r
  }
  
  std::optional<std::vector<std::uint8_t>> registerAddress(const std::uint8_t* bytes, const std::size_t position, const std::size_t length, const std::uint8_t rex) {
-@@ -224,6 +296,8 @@
+@@ -224,6 +294,8 @@
                  }
                  checkProtectedEntry(info.Length);
                  accesses.push_back({rva, header.Offset + offset, info.Length, storeImmediate, storeImmediate ? Io::ReadU32(source, header.Offset + offset + position + 7) : 0, storeImmediate ? std::uint8_t{0} : loadRegister, storeImmediate ? 0 : Io::ReadU32(source, header.Offset + offset + position + 3), aluRead ? bytes[position] : std::uint8_t{0}});
@@ -104,7 +102,7 @@ diff --git a/core/relinker/elfpatcher/src/windows/WindowsTlsBuilder.cpp b/core/r
              }
          }
      }
-@@ -291,6 +365,7 @@
+@@ -291,6 +363,7 @@
      code.Emit({0xc3});
  
      std::uint64_t patched = 0;
@@ -112,7 +110,7 @@ diff --git a/core/relinker/elfpatcher/src/windows/WindowsTlsBuilder.cpp b/core/r
      for (const auto& access : accesses) {
          if (patched % 256 == 0) report(9000 + 900 * patched / accesses.size());
          ++patched;
-@@ -298,7 +373,9 @@
+@@ -298,7 +371,9 @@
          if (target != branchTargets.end() && *target < access.Rva + access.Length)
              throw Domain::RelinkerException("Branch enters a guest TLS instruction", *target);
          patchAccess(sections, access, code.GetRva());
@@ -123,7 +121,7 @@ diff --git a/core/relinker/elfpatcher/src/windows/WindowsTlsBuilder.cpp b/core/r
          if (!access.Address.empty()) {
              if (access.AluOpcode != 0 && access.Register == 0) {
                  code.Emit({0x51});
-@@ -402,7 +479,7 @@
+@@ -402,7 +477,7 @@
              code.Emit({0x48, 0x8d, 0x64, 0x24, 0x08});
          } else {
              const bool preserveAccumulator = access.StoreImmediate || access.Register != 0;
@@ -132,7 +130,7 @@ diff --git a/core/relinker/elfpatcher/src/windows/WindowsTlsBuilder.cpp b/core/r
              if (preserveCounter) code.Emit({0x51});
              if (preserveAccumulator) code.Emit({0x50});
              loadPointer();
-@@ -423,7 +500,7 @@
+@@ -423,7 +498,7 @@
              if (preserveAccumulator) code.Emit({0x58});
              if (preserveCounter) code.Emit({0x59});
          }
@@ -141,7 +139,7 @@ diff --git a/core/relinker/elfpatcher/src/windows/WindowsTlsBuilder.cpp b/core/r
          for (const auto& instruction : access.Moved) {
              auto bytes = instruction.Bytes;
              if (instruction.RipDisplacement) {
-@@ -446,6 +523,7 @@
+@@ -446,6 +521,7 @@
      }
  
      report(9900);
@@ -158,7 +156,7 @@ diff --git a/core/relinker/CMakeLists.txt b/core/relinker/CMakeLists.txt
              ${CMAKE_CURRENT_SOURCE_DIR}/relinker/tests/test_windows_tls_protected_entries.py $<TARGET_FILE:relinker>)
 +        add_test(NAME windows_tls_counter_liveness COMMAND ${Python3_EXECUTABLE}
 +            ${CMAKE_CURRENT_SOURCE_DIR}/relinker/tests/test_windows_tls_counter_liveness.py $<TARGET_FILE:relinker>)
-+        set_tests_properties(windows_tls_counter_liveness PROPERTIES TIMEOUT 180)
++        set_tests_properties(windows_tls_counter_liveness PROPERTIES TIMEOUT 30)
          add_test(NAME gs_trap_entry_roots COMMAND ${Python3_EXECUTABLE}
              ${CMAKE_CURRENT_SOURCE_DIR}/relinker/tests/test_gs_trap_entry_roots.py $<TARGET_FILE:relinker>)
          set_tests_properties(gs_trap_entry_roots PROPERTIES TIMEOUT 30)
@@ -166,7 +164,7 @@ diff --git a/core/relinker/relinker/tests/test_windows_tls_counter_liveness.py b
 new file mode 100644
 --- /dev/null
 +++ b/core/relinker/relinker/tests/test_windows_tls_counter_liveness.py
-@@ -0,0 +1,221 @@
+@@ -0,0 +1,219 @@
 +"""Execute converted TLS stubs: register liveness, flags, stack and red-zone guards.
 +
 +No game input is used. On Linux, use the upstream PE execution harness in a child
@@ -260,7 +258,6 @@ new file mode 100644
 +    a.raw('68')
 +    a.code += struct.pack('<I', flags)
 +    a.raw('9d')
-+    # PUSHFQ used to inspect flags touches -8; test all remaining red-zone slots.
 +    for offset in range(-16, -129, -8):
 +        a.raw('48 c7 44 24')
 +        a.code += struct.pack('<bI', offset, 0x13579bdf)
@@ -271,7 +268,6 @@ new file mode 100644
 +        a.store(reg, reg * 8)
 +    a.raw('9c 58')
 +    a.store(0, 0x100)
-+    # Validate the thread pointer and actual copied TLS data, independently of the stub.
 +    a.load(0, 0)
 +    a.raw('48 39 00')
 +    a.not_equal()

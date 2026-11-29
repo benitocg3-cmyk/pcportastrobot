@@ -52,6 +52,15 @@ Copy-Item -LiteralPath (Join-Path $build 'core\relinker\relinker.exe') -Destinat
 
 git -C $source am --3way --keep-cr $candidate[0].FullName
 Check 'Candidate patch'
+$sourceEvent = Join-Path $work 'source-event.json'
+[IO.File]::WriteAllText($sourceEvent, '{}', (New-Object Text.UTF8Encoding $false))
+Push-Location $source
+try {
+    & $python tools/check_conventions.py --base 'HEAD^' --event $sourceEvent
+    Check 'Upstream source conventions'
+} finally {
+    Pop-Location
+}
 $test = Join-Path $source 'core\relinker\relinker\tests\test_windows_tls_counter_liveness.py'
 $beforeReport = Join-Path $work 'baseline.json'
 $afterReport = Join-Path $work 'candidate.json'
