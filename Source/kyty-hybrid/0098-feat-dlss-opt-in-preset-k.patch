@@ -1,0 +1,31 @@
+From cf7304ec4d49434084e98d4a5101f9989f9c4e48 Mon Sep 17 00:00:00 2001
+From: Codex <codex@example.com>
+Date: Sun, 29 Nov 2026 11:48:18 +0100
+Subject: [PATCH] feat(dlss): add opt-in preset K for Ampere performance
+
+---
+ src/graphics/host_gpu/renderer/dlss.cpp | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/src/graphics/host_gpu/renderer/dlss.cpp b/src/graphics/host_gpu/renderer/dlss.cpp
+index a798a5c..43bbf06 100644
+--- a/src/graphics/host_gpu/renderer/dlss.cpp
++++ b/src/graphics/host_gpu/renderer/dlss.cpp
+@@ -609,6 +609,17 @@ bool RenderExecutor::TryDlssUpscale(CommandBuffer& buffer, PreparedBindings& pix
+ 			NVSDK_NGX_Parameter_GetI(s.params, NVSDK_NGX_Parameter_SuperSampling_NeedsUpdatedDriver,
+ 			                         &needs_driver);
+ 			s.ready = available != 0;
++			// An explicit application hint: the default path leaves NGX's model selection intact.
++			// K avoids the heavier L/M models on GPUs without native FP8 (notably RTX 20/30).
++			const char* preset = std::getenv("ASTROHYBRID_DLSS_PRESET");
++			if (preset != nullptr && (std::strcmp(preset, "K") == 0 || std::strcmp(preset, "k") == 0)) {
++				const auto hint = static_cast<unsigned int>(NVSDK_NGX_DLSS_Hint_Render_Preset_K);
++				s.params->Set(NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Quality, hint);
++				s.params->Set(NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Balanced, hint);
++				s.params->Set(NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Performance, hint);
++				s.params->Set(NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_DLAA, hint);
++				std::printf("DLSS: requested render preset K (application hint; driver overrides may take precedence)\n");
++			}
+ 			std::printf("DLSS: NGX initialised, Super Resolution %s%s\n",
+ 			            available != 0 ? "available" : "NOT available",
+ 			            needs_driver != 0 ? " (driver update needed)" : "");

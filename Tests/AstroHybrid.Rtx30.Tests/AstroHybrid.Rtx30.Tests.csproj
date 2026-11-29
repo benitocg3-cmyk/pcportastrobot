@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="../../AstroHybrid.App/Models/AppSettings.cs" Link="AppSettings.cs" />
+    <Compile Include="../../AstroHybrid.App/Models/GameInfo.cs" Link="GameInfo.cs" />
+    <Compile Include="../../AstroHybrid.App/Services/RumbleSetting.cs" Link="RumbleSetting.cs" />
+    <Compile Include="../../AstroHybrid.App/Services/Rtx30PerformanceProfile.cs" Link="Rtx30PerformanceProfile.cs" />
+    <Compile Include="../../AstroHybrid.App/Services/GraphicsEnvironment.cs" Link="GraphicsEnvironment.cs" />
+  </ItemGroup>
+</Project>

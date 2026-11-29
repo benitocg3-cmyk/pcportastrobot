@@ -1,6 +1,12 @@
 # ASTROHYBRID — PERFORMANCE ENGINEERING PROGRESS
 
 ## Completed Tasks
+- [x] **RTX 30 opt-in performance profile and DLSS model control** (2026-11-29)
+  - Added a Windows Graphics action targeting native frames: 60 FPS ceiling, existing NonRT/fixed-1080p paths, output caps by detected VRAM, DLSS Quality, preset K and Reflex. Existing automatic defaults remain unchanged.
+  - Added canonical Kyty patch 0098 for an explicit preset-K NGX hint, without changing DLSS feature lifetime or fallback handling.
+  - Added dependency-free tests against production settings/profile sources and documented quality tradeoffs, build requirements and a controlled Ampere benchmark procedure in `Docs/RTX30_PERFORMANCE.md`.
+  - Resumed validation: explicitly overwrite inherited upscaler/FG/Reflex selections, with regression coverage; added a Windows CI build and the existing launcher regression suite. Local profile/environment tests: 107 cases passed.
+  - **No measured RTX 30 FPS gain claimed.** Full builds and visual gameplay validation are still required before release.
 - [x] **Phase 1: Complete Read-Only Audit** (2026-11-18)
   - Inspected AstroHybrid architecture (`AstroBot*.exe` + AnyPS5 system `.prx` libraries + `astrohybrid_host.dll` + forwarder `.prx` shims -> `kyty_gpu.dll` built from KytyPS5 `u59-windows-20261024-int21` + 44 hybrid patches).
   - Audited all 30 AnyPS5 patches, 44 Kyty hybrid patches, and `GameSetup.cs` executable binary patches (NonRT lighting, SoftAssert, Cloth/ApCloth 60Hz clamp, CommandBuffer 8 MiB table & null-memcpy guards, 21:9/32:9 ultrawide, real-time `GameStepAddress`).

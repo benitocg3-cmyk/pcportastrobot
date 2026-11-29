@@ -30,6 +30,13 @@
 
                     <TextBlock Text="{Binding HardwareNote}" Style="{StaticResource MutedTextStyle}" Margin="0,6,0,12" TextWrapping="Wrap"/>
 
+                    <StackPanel Margin="0,0,0,12" Visibility="{Binding ShowRtx30Performance, Converter={StaticResource BooleanToVisibilityConverter}}">
+                        <Button Content="Apply RTX 30 performance" Command="{Binding Rtx30PerformanceCommand}"
+                                Style="{StaticResource SecondaryButtonStyle}" HorizontalAlignment="Left"/>
+                        <TextBlock Style="{StaticResource MutedTextStyle}" Margin="0,6,0,0" TextWrapping="Wrap"
+                                   Text="Targets up to 60 native FPS with faster lighting, 1080p internal resolution, DLSS and Reflex. Reduces output resolution on low-VRAM cards. Image detail may decrease; demanding scenes may stay below 60 FPS."/>
+                    </StackPanel>
+
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto"/>
@@ -160,6 +167,17 @@
                             <ComboBox Grid.Column="1"
                                       ItemsSource="{Binding DlssQualityLabels}" SelectedIndex="{Binding DlssQualityIndex}"
                                       ToolTip="The game still lowers its own render resolution in heavy scenes (dynamic resolution, as on PS5); this sets how DLSS reconstructs the image."
+                                      Style="{StaticResource ModernComboBoxStyle}" HorizontalAlignment="Left" Width="400"/>
+                        </Grid>
+
+                        <Grid Margin="0,12,0,0" Visibility="{Binding ShowDlssQuality, Converter={StaticResource BooleanToVisibilityConverter}}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Style="{StaticResource BodyTextStyle}" Text="DLSS model" VerticalAlignment="Center" Width="150"/>
+                            <ComboBox Grid.Column="1" ItemsSource="{Binding DlssModelLabels}" SelectedIndex="{Binding DlssModelIndex}"
+                                      ToolTip="Preset K can cost less GPU time than the newer L/M models on RTX 20/30. Requires the updated GPU runtime; NVIDIA App overrides may take precedence."
                                       Style="{StaticResource ModernComboBoxStyle}" HorizontalAlignment="Left" Width="400"/>
                         </Grid>
 

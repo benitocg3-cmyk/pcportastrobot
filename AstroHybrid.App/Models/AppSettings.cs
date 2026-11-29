@@ -71,6 +71,11 @@ namespace AstroHybrid.App.Models
         [JsonPropertyName("dlssQuality")]
         public int DlssQuality { get; set; } = 0;
 
+        // 0 keeps the NGX runtime default; 1 requests the first-generation transformer (K).
+        // Kyty patch 0098 is required; older runtimes safely ignore the environment setting.
+        [JsonPropertyName("dlssModel")]
+        public int DlssModel { get; set; } = 0;
+
         [JsonPropertyName("upscaleAuto")]
         public bool UpscaleAuto { get; set; } = false;
 
@@ -251,6 +256,7 @@ namespace AstroHybrid.App.Models
             if (FrameGenMode < 0 || FrameGenMode > 4) FrameGenMode = 0;
             if (FrameGenTarget < 0 || FrameGenTarget > 6) FrameGenTarget = 2;
             if (DlssQuality < 0 || DlssQuality > 3) DlssQuality = 0;
+            if (DlssModel < 0 || DlssModel > 1) DlssModel = 0;
             if (Controller < 0 || Controller > 4) Controller = 0;
             DualSenseSpeakerVolume = Math.Max(0, Math.Min(100, DualSenseSpeakerVolume));
             if (CpPriority < 0 || CpPriority > 2) CpPriority = 2;

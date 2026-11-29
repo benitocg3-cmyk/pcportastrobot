@@ -25,6 +25,12 @@ Command line: `AstroHybrid.exe --setup "<dump folder or .zar>"` runs setup headl
 
 ## What You Need for 60 FPS
 
+**RTX 30-series users (this fork, Windows):** the Graphics page now includes an opt-in
+**Apply RTX 30 performance** button: a 60 native-FPS ceiling, capped internal resolution,
+VRAM-aware output size, DLSS and Reflex. It requires building this fork; preset K additionally
+requires GPU runtime patch 0098. See the [profile, tradeoffs and validation status](Docs/RTX30_PERFORMANCE.md).
+Actual gameplay gains have not yet been measured on RTX 30 hardware.
+
 ### 60+ FPS with Frame Generation (Recommended)
 - **OS:** Windows 10 / 11 (64-bit) or Linux
 - **CPU:** 6-core / 12-thread modern processor (e.g., Ryzen 5 5600 / Core i5-12400 or better)

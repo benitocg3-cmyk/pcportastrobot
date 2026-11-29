@@ -437,6 +437,7 @@ namespace AstroHybrid.App.Services
 
             // NVIDIA options, as AstroBotLauncher.cs: DLSS and frame generation need the CUDA address
             // window and the NVIDIA runtime files next to the game.
+            GraphicsEnvironment.ApplyFeatureSelection(env, settings);
             if (settings.Upscale == 1 || settings.FrameGenMode != 0)
             {
                 env["ASTROHYBRID_CUDA_HOLE"] = "1";
@@ -446,7 +447,6 @@ namespace AstroHybrid.App.Services
             // supports it, else FSR 3.1, else FSR 2.
             if (settings.Upscale == 2)
             {
-                env["ASTROHYBRID_FSR"] = "1";
                 env["ASTROHYBRID_FSR_PATH"] = Path.Combine(_rootDirectory, "Build", "RunHybrid");
             }
             // Intel XeSS Super Resolution (XeSS SDK libxess.dll next to the game): any GPU with DP4a, on
@@ -454,15 +454,7 @@ namespace AstroHybrid.App.Services
             // upscaling while XeSS builds its shaders and whenever it cannot start.
             if (settings.Upscale == 3)
             {
-                env["ASTROHYBRID_XESS"] = "1";
                 env["ASTROHYBRID_XESS_PATH"] = XessFolder(_rootDirectory);
-            }
-            if (settings.Upscale == 1)
-            {
-                env["ASTROHYBRID_DLSS"] = "1";
-                var dlssQuality = new[] { "quality", "balanced", "performance", "dlaa" };
-                if (settings.DlssQuality > 0 && settings.DlssQuality < dlssQuality.Length)
-                    env["ASTROHYBRID_DLSS_QUALITY"] = dlssQuality[settings.DlssQuality];
             }
 
             // AMD FSR frame generation (2x, any graphics card; the same AMD FSR SDK 2.4 loader plus
@@ -485,7 +477,6 @@ namespace AstroHybrid.App.Services
                     ? targetValues[settings.FrameGenTarget] : 60;
                 int mult = settings.FrameGenMode == 1 ? 2 : Math.Min(Math.Max(settings.FrameGenMode, 2), 4);
                 int limit = goal == 0 ? 0 : Math.Max(30, goal / mult);
-                env["ASTROHYBRID_DLSSG"] = "1";
                 env["ASTROHYBRID_DLSSG_FRAMES"] = (mult - 1).ToString();
                 if (settings.FrameGenMode == 1 && goal != 0)
                 {
@@ -493,12 +484,6 @@ namespace AstroHybrid.App.Services
                     env["ASTROHYBRID_DLSSG_MAX_FRAMES"] = "3";
                 }
                 env["ASTROHYBRID_FPS_LIMIT"] = limit == 0 ? "unlimited" : limit.ToString();
-            }
-
-            // NVIDIA Reflex
-            if (settings.LowLatency)
-            {
-                env["ASTROHYBRID_LOW_LATENCY"] = "1";
             }
 
             // Controller settings

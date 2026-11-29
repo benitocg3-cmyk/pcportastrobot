@@ -30,3 +30,7 @@
 /Reddit post/
 __pycache__/
 *.pyc
+
+# Local managed build outputs
+**/bin/
+**/obj/

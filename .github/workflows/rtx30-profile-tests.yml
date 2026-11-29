@@ -1,0 +1,45 @@
+name: RTX 30 profile tests
+
+on:
+  pull_request:
+    paths:
+      - 'AstroHybrid.App/**'
+      - 'Tests/AstroHybrid.App.Tests/**'
+      - 'Tests/AstroHybrid.Rtx30.Tests/**'
+      - 'Source/kyty-hybrid/0098-*.patch'
+      - '.github/workflows/rtx30-profile-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  profile:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Run production profile and settings tests
+        run: dotnet run --project Tests/AstroHybrid.Rtx30.Tests -c Release
+
+  windows-launcher:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - uses: microsoft/setup-msbuild@v2
+      - name: Build WPF launcher and existing regression tests
+        run: msbuild Tests/AstroHybrid.App.Tests/AstroHybrid.App.Tests.csproj /restore /p:Configuration=Release /p:RestoreLockedMode=true /verbosity:minimal
+      - name: Run launcher regression tests
+        run: dotnet vstest Tests/AstroHybrid.App.Tests/bin/Release/AstroHybrid.App.Tests.dll --logger:trx --ResultsDirectory:TestResults
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-launcher-test-results
+          path: TestResults/*.trx
+          if-no-files-found: ignore

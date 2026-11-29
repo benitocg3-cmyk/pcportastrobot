@@ -18,6 +18,11 @@ The game executable (`AstroBot*.exe`) is not in the download: the setup converts
 
 ## Kyty GPU runtime (`kyty_gpu.dll`)
 
+Fork addition: apply the canonical series through **0098**, which adds the opt-in
+`ASTROHYBRID_DLSS_PRESET=K` NGX hint. The Windows launcher's RTX 30 profile requests it;
+the unset/default path retains NGX's model policy. No existing DLL is rebuilt by changing
+launcher settings. See [RTX 30 performance](../Docs/RTX30_PERFORMANCE.md) for the build and validation limits.
+
 Base: https://github.com/Jetsku/KytyPS5, tag `u59-windows-20261024-int21`.
 `Source/kyty-hybrid` holds every commit between that tag and the source of the shipped DLL, including
 the bridge (`src/hybrid/kytyGpuBridge.cpp`, `kytyGpuApi.h`, `kyty_gpu.def`, `kytyGpuNids.inc`) and the

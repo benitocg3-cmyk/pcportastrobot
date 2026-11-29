@@ -16,9 +16,12 @@ namespace AstroHybrid.App.ViewModels
             _mainViewModel = mainViewModel;
             _mainViewModel.PropertyChanged += (sender, e) => OnPropertyChanged(string.Empty);
             RestoreDefaultsCommand = new RelayCommand(() => { _mainViewModel.RestoreGraphicsDefaults(); OnPropertyChanged(string.Empty); });
+            Rtx30PerformanceCommand = new RelayCommand(() => { _mainViewModel.ApplyRtx30PerformanceProfile(); OnPropertyChanged(string.Empty); }, () => ShowRtx30Performance);
         }
 
         public System.Windows.Input.ICommand RestoreDefaultsCommand { get; }
+        public System.Windows.Input.ICommand Rtx30PerformanceCommand { get; }
+        public bool ShowRtx30Performance => Rtx30PerformanceProfile.IsAvailable(_mainViewModel.HardwareInfo);
 
         private bool _advancedExpanded;
         public bool IsAdvancedExpanded
@@ -494,6 +497,19 @@ namespace AstroHybrid.App.ViewModels
         }
 
         public bool ShowDlssQuality => _mainViewModel.Settings.Upscale == 1 && HasDlss;
+
+        public string[] DlssModelLabels => new[] { "Runtime default", "Preset K - RTX 20 / 30 option" };
+        public int DlssModelIndex
+        {
+            get => _mainViewModel.Settings.DlssModel;
+            set
+            {
+                if (value < 0 || value > 1 || _mainViewModel.Settings.DlssModel == value) return;
+                _mainViewModel.Settings.DlssModel = value;
+                OnPropertyChanged();
+                _mainViewModel.OnPropertyChanged(nameof(MainWindowViewModel.Settings));
+            }
+        }
 
         public bool ShowFrameGen => _mainViewModel.HardwareInfo?.SupportsFrameGeneration == true;
         public bool ShowFrameGenUnavailable => !ShowFrameGen;

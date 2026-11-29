@@ -485,6 +485,8 @@ namespace AstroHybrid.App.ViewModels
             Settings.VSync = defaults.VSync;
             Settings.Overlay = defaults.Overlay;
             Settings.DlssQuality = defaults.DlssQuality;
+            Settings.DlssModel = defaults.DlssModel;
+            Settings.Fixed1080p = defaults.Fixed1080p;
             Settings.Gpu = -1;
             HardwareInfo.SelectGpu(-1);
             best = PickBestSettings(HardwareInfo);
@@ -501,6 +503,14 @@ namespace AstroHybrid.App.ViewModels
         }
 
         internal (int Size, bool Ultrawide, int Upscale, int FrameGen, int Target, bool LowLatency) BestSettingsFor(HardwareInfo pc) => PickBestSettings(pc);
+
+        internal void ApplyRtx30PerformanceProfile()
+        {
+            if (!Rtx30PerformanceProfile.TryApply(Settings, HardwareInfo)) return;
+            _settingsManager.Save(Settings);
+            StatusMessage = "RTX 30 performance applied: up to 60 native FPS, 1080p internal resolution, DLSS + Reflex";
+            OnPropertyChanged(nameof(Settings));
+        }
 
         private void RefreshControllers()
         {
