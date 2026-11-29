@@ -79,6 +79,9 @@ Credits AstroHybrid : https://github.com/imnotsharingmyname/pcportastrobot
 foreach ($helper in 'capture-gpu-passes.ps1', 'capture-renderer-profile.ps1') {
     Copy-Item -LiteralPath (Join-Path $root ('Tools\' + $helper)) -Destination (Join-Path $stage 'Tools') -Force
 }
+foreach ($script in 'Comparer_GPU_baseline.bat', 'Comparer_GPU_optimise.bat') {
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot ('gpu-comparison\' + $script)) -Destination $stage
+}
 @'
 @echo off
 setlocal

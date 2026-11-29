@@ -3,6 +3,10 @@ on:
   pull_request:
     paths:
       - 'Tools/release/package-vulkan-renderer.ps1'
+      - 'Tools/release/package-gpu-comparison.ps1'
+      - 'Tools/release/gpu-comparison/**'
+      - 'Tools/capture-gpu-passes.ps1'
+      - 'Tools/capture-renderer-profile.ps1'
       - '.github/workflows/package-vulkan-preview.yml'
 permissions:
   contents: read
@@ -16,6 +20,13 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@v4
+      - name: Prepare portable comparison scripts
+        run: ./Tools/release/package-gpu-comparison.ps1 -OutDirectory Build/gpu-comparison
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AstroHybrid-Comparaison-GPU
+          path: Build/gpu-comparison/**
+          if-no-files-found: error
       - name: Require the tested renderer revision
         env:
           GH_TOKEN: ${{ github.token }}
