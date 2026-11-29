@@ -1,0 +1,46 @@
+name: Vulkan shader translation
+on:
+  pull_request:
+    paths:
+      - 'Source/kyty-hybrid/0099-perf-mesh-subgroup-ballot-reuse.patch'
+      - 'Tools/build-vulkan-renderer.ps1'
+      - '.github/workflows/vulkan-renderer.yml'
+      - '.gitattributes'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows-renderer:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/llvm-22.1.3
+          key: llvm-22.1.3-windows-msvc-72ca54c3
+      - name: Rebuild renderer with preserved runtime features and run CPU shader tests
+        run: ./Tools/build-vulkan-renderer.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AstroHybrid-MeshBallot-GPU-Windows-x64
+          path: |
+            Build/vulkan-renderer/artifact/kyty_gpu.dll
+            Build/vulkan-renderer/artifact/RENDERER-*
+            Build/vulkan-renderer/artifact/*.patch
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vulkan-renderer-diagnostics
+          path: |
+            Build/vulkan-renderer/build/Testing/Temporary/LastTest.log
+            Build/vulkan-renderer/build/Testing/Temporary/LastTestsFailed.log
+            Build/vulkan-renderer/artifact/RENDERER-BUILD-INFO.json
+          if-no-files-found: ignore

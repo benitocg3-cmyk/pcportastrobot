@@ -30,3 +30,6 @@
 /Reddit post/
 __pycache__/
 *.pyc
+
+# Local installed game, converted binaries, saves and caches.
+/astro exe/
