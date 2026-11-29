@@ -3,10 +3,9 @@ From: Codex <codex@openai.com>
 Date: Sun, 29 Nov 2026 14:30:00 +0100
 Subject: [PATCH] perf: reuse identical mesh subgroup ballots within a basic block
 
-Mesh shader translation can request the same host ballot several times for
-an unchanged SSA predicate. Reuse only within one SPIR-V basic block and
-only in mesh shaders, where helper demotion cannot change active lanes.
-Keep an environment opt-out and include it in persistent cache identity.
+Reuse ballots for the same SSA predicate only within mesh basic blocks.
+Labels, calls, barriers and opaque instruction spans invalidate reuse.
+Other shader stages remain unchanged. Include the opt-out in cache identity.
 
 diff --git a/src/graphics/shader/recompiler/CodegenOptions.h b/src/graphics/shader/recompiler/CodegenOptions.h
 --- a/src/graphics/shader/recompiler/CodegenOptions.h
@@ -57,7 +56,7 @@ diff --git a/src/graphics/shader/recompiler/backend/spirv/spirvEmitterInternal.h
  	uint32_t                   entry_label                           = 0;
 -	uint32_t                   current_label                         = 0;
 +	uint32_t                   current_label                         = 0;
-+	uint32_t                   mesh_ballot_label                     = 0;
++	uint64_t                   mesh_ballot_region                     = 0;
 +	std::unordered_map<uint32_t, uint32_t> mesh_ballots;
  	const IR::Block*           current_block                         = nullptr;
  	uint32_t                   pixel_valid_mask_variable             = 0;
@@ -85,14 +84,14 @@ diff --git a/src/graphics/shader/recompiler/backend/spirv/spirvEmitterHelpers.cp
 -	                          ConstantU32(state, spv::ScopeSubgroup), predicate);
 -	const auto word = state.builder.AllocateId();
 +uint32_t EmitHostBallot(EmitterState& state, uint32_t predicate) {
-+	// Mesh invocations cannot demote to helpers. Within a basic block the active host lanes
-+	// and an SSA predicate are unchanged; a different label must collect a fresh ballot.
++	// Mesh invocations cannot demote to helpers. A label, call or barrier starts a fresh
++	// region; identical SSA predicates in one region have the same active-lane ballot.
 +	const bool reuse = state.program.stage == ShaderType::Mesh &&
 +	                   GetCodegenOptions().mesh_ballot_reuse && state.current_label != 0;
 +	if (reuse) {
-+		if (state.mesh_ballot_label != state.current_label) {
++		if (state.mesh_ballot_region != state.builder.SubgroupRegion()) {
 +			state.mesh_ballots.clear();
-+			state.mesh_ballot_label = state.current_label;
++			state.mesh_ballot_region = state.builder.SubgroupRegion();
 +		}
 +		if (const auto found = state.mesh_ballots.find(predicate); found != state.mesh_ballots.end()) {
 +			return found->second;
@@ -158,7 +157,7 @@ diff --git a/src/graphics/shader/recompiler/backend/spirv/spirvEmitterProgram.cp
 diff --git a/tests/shaderCfgTests.cpp b/tests/shaderCfgTests.cpp
 --- a/tests/shaderCfgTests.cpp
 +++ b/tests/shaderCfgTests.cpp
-@@ -10509,7 +10509,43 @@
+@@ -10509,7 +10509,61 @@
    }
  }
  
@@ -194,6 +193,24 @@ diff --git a/tests/shaderCfgTests.cpp b/tests/shaderCfgTests.cpp
 +      Check((next == EmitHostBallot(state, yes)) ==
 +                (enabled && stage == ShaderType::Mesh),
 +            "ballot reuse must work after changing blocks");
++      state.builder.AddFunction(spv::OpMemoryBarrier,
++                                ConstantU32(state, spv::ScopeSubgroup),
++                                ConstantU32(state, 0));
++      const auto fenced = EmitHostBallot(state, yes);
++      Check(fenced != next, "a memory barrier must invalidate a cached ballot");
++      state.builder.AddFunction(spv::OpControlBarrier,
++                                ConstantU32(state, spv::ScopeWorkgroup),
++                                ConstantU32(state, spv::ScopeWorkgroup),
++                                ConstantU32(state, 0));
++      const auto synced = EmitHostBallot(state, yes);
++      Check(synced != fenced, "a control barrier must invalidate a cached ballot");
++      state.builder.AddFunction(spv::OpFunctionCall);
++      const auto called = EmitHostBallot(state, yes);
++      Check(called != synced, "a function call must invalidate a cached ballot");
++      const uint32_t opaque[] = {(1u << spv::WordCountShift) | spv::OpNop};
++      state.builder.AddFunction(std::span<const uint32_t>(opaque));
++      Check(EmitHostBallot(state, yes) != called,
++            "opaque emitted instructions must invalidate a cached ballot");
 +    }
 +  }
 +  SetCodegenOptions(saved);
@@ -203,7 +220,7 @@ diff --git a/tests/shaderCfgTests.cpp b/tests/shaderCfgTests.cpp
    using ShaderRecompiler::IR::PushData;
    const uint32_t front[] = {
        EncodeSMovB32(12, 255), 0x1003u,
-@@ -15896,7 +15932,8 @@
+@@ -15896,7 +15950,8 @@
      return 0;
    }
    if (argc == 2 && std::strcmp(argv[1], "--mesh-indirect-only") == 0) {
@@ -213,7 +230,7 @@ diff --git a/tests/shaderCfgTests.cpp b/tests/shaderCfgTests.cpp
      TestMeshIndirectParams();
      TestGeometryOutputGuard();
      std::printf("shader_cfg --mesh-indirect-only: ok\n");
-@@ -16061,7 +16098,8 @@
+@@ -16061,7 +16116,8 @@
    TestNewShaderRecompilerSetpcBranch();
    TestGraphicsComputeGetreg();
    TestFusedShaderHandoffPreservesRegisters();
@@ -223,6 +240,67 @@ diff --git a/tests/shaderCfgTests.cpp b/tests/shaderCfgTests.cpp
    TestMeshIndirectParams();
    TestGeometryOutputGuard();
    TestReadOnlyBuffers();
+diff --git a/src/graphics/shader/recompiler/backend/spirv/SpirvBuilder.h b/src/graphics/shader/recompiler/backend/spirv/SpirvBuilder.h
+--- a/src/graphics/shader/recompiler/backend/spirv/SpirvBuilder.h
++++ b/src/graphics/shader/recompiler/backend/spirv/SpirvBuilder.h
+@@ -73,9 +73,12 @@
+ 	}
+ 
+ 	template <typename... Args>
+-	void AddFunction(spv::Op opcode, const Args&... operands) {
+-		AppendInstruction(m_functions, opcode, operands...);
+-	}
++	void AddFunction(spv::Op opcode, const Args&... operands) {
++		NoteSubgroupBoundary(opcode);
++		AppendInstruction(m_functions, opcode, operands...);
++	}
++
++	[[nodiscard]] uint64_t SubgroupRegion() const { return m_subgroup_region; }
+ 
+ 	void        AddFunction(std::span<const uint32_t> words);
+ 	DeferredPhi AddDeferredPhi(uint32_t type, uint32_t result, size_t incoming_count);
+@@ -141,7 +144,9 @@
+ 	uint32_t    DeclareConstant(spv::Op opcode, std::vector<uint32_t> key);
+ 	static void AppendString(std::vector<uint32_t>& words, const char* text);
+ 
+-	uint32_t                                  m_next_id = 1;
++	void NoteSubgroupBoundary(spv::Op opcode);
++	uint64_t                                  m_subgroup_region = 0;
++	uint32_t                                  m_next_id = 1;
+ 	uint32_t                                  m_version = 0;
+ 	std::vector<uint32_t>                     m_capabilities;
+ 	std::vector<uint32_t>                     m_extensions;
+diff --git a/src/graphics/shader/recompiler/backend/spirv/SpirvBuilder.cpp b/src/graphics/shader/recompiler/backend/spirv/SpirvBuilder.cpp
+--- a/src/graphics/shader/recompiler/backend/spirv/SpirvBuilder.cpp
++++ b/src/graphics/shader/recompiler/backend/spirv/SpirvBuilder.cpp
+@@ -166,9 +166,25 @@
+ 	AppendInstruction(m_debug, spv::OpName, operands);
+ }
+ 
+-void Builder::AddFunction(std::span<const uint32_t> words) {
+-	AppendInstructionWords(m_functions, words.data(), words.size());
+-}
++void Builder::NoteSubgroupBoundary(spv::Op opcode) {
++	switch (opcode) {
++		case spv::OpLabel:
++		case spv::OpFunction:
++		case spv::OpFunctionEnd:
++		case spv::OpFunctionCall:
++		case spv::OpControlBarrier:
++		case spv::OpMemoryBarrier:
++			++m_subgroup_region;
++			break;
++		default: break;
++	}
++}
++
++void Builder::AddFunction(std::span<const uint32_t> words) {
++	// Opaque instruction spans can contain control flow or calls.
++	++m_subgroup_region;
++	AppendInstructionWords(m_functions, words.data(), words.size());
++}
+ 
+ DeferredPhi Builder::AddDeferredPhi(uint32_t type, uint32_t result, size_t incoming_count) {
+ 	const DeferredPhi phi {m_functions.size()};
 -- 
 2.47.0
-
