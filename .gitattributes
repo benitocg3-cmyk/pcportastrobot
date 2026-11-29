@@ -1,2 +1,4 @@
 # Shell scripts run on Linux: keep LF line endings in every checkout (CRLF breaks bash).
 *.sh text eol=lf
+# Canonical source patches are applied to LF upstream checkouts on every host.
+*.patch text eol=lf

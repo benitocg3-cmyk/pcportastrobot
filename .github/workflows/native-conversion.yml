@@ -7,6 +7,7 @@ on:
       - 'Tools/release/package-native-conversion.ps1'
       - 'Tests/compare_native_tls_reports.py'
       - '.github/workflows/native-conversion.yml'
+      - '.gitattributes'
   workflow_dispatch:
 permissions:
   contents: read
