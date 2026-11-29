@@ -1,0 +1,390 @@
+From: Codex <codex@example.com>
+Subject: [PATCH] perf(relinker): omit dead RCX saves in Windows TLS pointer stubs
+
+Shorten generated FS:0-to-RAX stubs only when a bounded straight-line analysis
+proves RCX is overwritten before any read. Preserve the old path for unknown
+instructions, partial writes, control flow and RCX-based addresses.
+Include execution tests against synthetic converted ELF/PE fixtures.
+
+diff --git a/core/relinker/elfpatcher/src/windows/WindowsTlsBuilder.cpp b/core/relinker/elfpatcher/src/windows/WindowsTlsBuilder.cpp
+--- a/core/relinker/elfpatcher/src/windows/WindowsTlsBuilder.cpp
++++ b/core/relinker/elfpatcher/src/windows/WindowsTlsBuilder.cpp
+@@ -40,6 +40,7 @@
+     std::vector<std::uint8_t> Address = {};
+     bool Wide = true;
+     std::vector<MovedInstruction> Moved = {};
++    bool CounterDead = false;
+ };
+ 
+ struct GsTrap {
+@@ -50,6 +51,77 @@
+ 
+ bool isAluReadOpcode(std::uint8_t opcode) {
+     return opcode == 0x03 || opcode == 0x0b || opcode == 0x13 || opcode == 0x1b || opcode == 0x23 || opcode == 0x2b || opcode == 0x33 || opcode == 0x3b;
++}
++
++// Only inspect a short, decoded straight-line path. Unknown instructions, control flow,
++// partial writes and any read of RCX (including effective addresses) retain the old stub.
++bool counterOverwrittenBeforeUse(const std::vector<std::uint8_t>& source,
++                                const Domain::ProgramHeader& header, std::uint64_t address,
++                                const std::set<Domain::VirtualAddress>& instructions,
++                                const Codegen::X64InstructionDecoder& decoder) {
++    for (unsigned step = 0; step < 8; ++step) {
++        if (address < header.MappedAddress || address - header.MappedAddress >= header.FileSize ||
++            !instructions.contains(address))
++            return false;
++        const auto offset = address - header.MappedAddress;
++        const auto* bytes = source.data() + header.Offset + offset;
++        const auto info = decoder.DecodeInstruction(bytes, header.FileSize - offset);
++        if (info.FlowKind != Codegen::ControlFlowKind::Sequential || info.SegmentPrefix != 0 || info.AddressSize32)
++            return false;
++        for (std::size_t prefix = 0; prefix < info.OpcodeOffset; ++prefix)
++            if (bytes[prefix] < 0x40 || bytes[prefix] > 0x4f)
++                return false;
++
++        const auto opcode = info.Opcode;
++        const auto rex = info.RexPrefix;
++        if (!info.IsTwoByteOpcode && opcode >= 0xb8 && opcode <= 0xbf) {
++            if (((opcode - 0xb8) | ((rex & 1) << 3)) == 1)
++                return true; // MOV to ECX zero-extends, or MOV to RCX.
++        } else if (!info.IsTwoByteOpcode && info.HasModRm &&
++                   (opcode == 0x8b || opcode == 0x89 || opcode == 0x8d || opcode == 0xc7 || opcode == 0x31 || opcode == 0x33)) {
++            const auto mod = info.ModRmByte >> 6;
++            const auto reg = ((info.ModRmByte >> 3) & 7) | ((rex & 4) << 1);
++            const auto rm = (info.ModRmByte & 7) | ((rex & 1) << 3);
++            bool addressReadsCounter = false;
++            if (mod != 3) {
++                if ((info.ModRmByte & 7) == 4) {
++                    const auto sib = bytes[info.ModRmOffset + 1];
++                    const auto base = (sib & 7) | ((rex & 1) << 3);
++                    const auto index = ((sib >> 3) & 7) | ((rex & 2) << 2);
++                    addressReadsCounter = (!(mod == 0 && (sib & 7) == 5) && base == 1) || index == 1;
++                } else {
++                    addressReadsCounter = !(mod == 0 && (info.ModRmByte & 7) == 5) && rm == 1;
++                }
++            }
++            if (addressReadsCounter)
++                return false;
++            if ((opcode == 0x31 || opcode == 0x33) && mod == 3 && reg == 1 && rm == 1)
++                return true; // XOR ECX,ECX / RCX,RCX does not depend on the old value.
++            if (opcode == 0x8b || opcode == 0x8d) {
++                if (mod == 3 && rm == 1)
++                    return false;
++                if (reg == 1)
++                    return true;
++            } else if (opcode == 0x89) {
++                if (reg == 1)
++                    return false;
++                if (mod == 3 && rm == 1)
++                    return true;
++            } else if (opcode == 0xc7) {
++                if (((info.ModRmByte >> 3) & 7) != 0)
++                    return false;
++                if (mod == 3 && rm == 1)
++                    return true;
++            } else {
++                if (reg == 1 || (mod == 3 && rm == 1))
++                    return false;
++            }
++        } else if (info.IsTwoByteOpcode || opcode != 0x90 || info.OpcodeOffset != 0) {
++            return false;
++        }
++        address += info.Length;
++    }
++    return false;
+ }
+ 
+ std::optional<std::vector<std::uint8_t>> registerAddress(const std::uint8_t* bytes, const std::size_t position, const std::size_t length, const std::uint8_t rex) {
+@@ -224,6 +296,8 @@
+                 }
+                 checkProtectedEntry(info.Length);
+                 accesses.push_back({rva, header.Offset + offset, info.Length, storeImmediate, storeImmediate ? Io::ReadU32(source, header.Offset + offset + position + 7) : 0, storeImmediate ? std::uint8_t{0} : loadRegister, storeImmediate ? 0 : Io::ReadU32(source, header.Offset + offset + position + 3), aluRead ? bytes[position] : std::uint8_t{0}});
++                if (loadValue && loadRegister == 0 && accesses.back().Displacement == 0)
++                    accesses.back().CounterDead = counterOverwrittenBeforeUse(source, header, *instruction + info.Length, instructions, decoder);
+             }
+         }
+     }
+@@ -291,6 +365,7 @@
+     code.Emit({0xc3});
+ 
+     std::uint64_t patched = 0;
++    std::uint64_t stackless = 0;
+     for (const auto& access : accesses) {
+         if (patched % 256 == 0) report(9000 + 900 * patched / accesses.size());
+         ++patched;
+@@ -298,7 +373,9 @@
+         if (target != branchTargets.end() && *target < access.Rva + access.Length)
+             throw Domain::RelinkerException("Branch enters a guest TLS instruction", *target);
+         patchAccess(sections, access, code.GetRva());
+-        code.Emit({0x48, 0x8d, 0x64, 0x24, 0x80});
++        const bool noStack = access.CounterDead && access.Register == 0;
++        if (noStack) ++stackless;
++        else code.Emit({0x48, 0x8d, 0x64, 0x24, 0x80});
+         if (!access.Address.empty()) {
+             if (access.AluOpcode != 0 && access.Register == 0) {
+                 code.Emit({0x51});
+@@ -402,7 +479,7 @@
+             code.Emit({0x48, 0x8d, 0x64, 0x24, 0x08});
+         } else {
+             const bool preserveAccumulator = access.StoreImmediate || access.Register != 0;
+-            const bool preserveCounter = access.Register != 1;
++            const bool preserveCounter = access.Register != 1 && !access.CounterDead;
+             if (preserveCounter) code.Emit({0x51});
+             if (preserveAccumulator) code.Emit({0x50});
+             loadPointer();
+@@ -423,7 +500,7 @@
+             if (preserveAccumulator) code.Emit({0x58});
+             if (preserveCounter) code.Emit({0x59});
+         }
+-        code.Emit({0x48, 0x8d, 0xa4, 0x24, 0x80, 0, 0, 0});
++        if (!noStack) code.Emit({0x48, 0x8d, 0xa4, 0x24, 0x80, 0, 0, 0});
+         for (const auto& instruction : access.Moved) {
+             auto bytes = instruction.Bytes;
+             if (instruction.RipDisplacement) {
+@@ -446,6 +523,7 @@
+     }
+ 
+     report(9900);
++    if (message) message("Windows TLS: stackless loads " + std::to_string(stackless));
+     const auto templateBytes = WindowsTlsTemplateBuilder().Build(*tls, image, sections, templateRva, relocations);
+     std::copy(templateBytes.begin(), templateBytes.end(), data.Data.begin() + templateOffset);
+     const auto writeAddress = [&](const std::size_t offset, const std::uint32_t rva) {
+diff --git a/core/relinker/CMakeLists.txt b/core/relinker/CMakeLists.txt
+--- a/core/relinker/CMakeLists.txt
++++ b/core/relinker/CMakeLists.txt
+@@ -611,6 +611,9 @@
+             ${CMAKE_CURRENT_SOURCE_DIR}/relinker/tests/test_windows_tls_zero_fill.py $<TARGET_FILE:relinker>)
+         add_test(NAME windows_tls_protected_entries COMMAND ${Python3_EXECUTABLE}
+             ${CMAKE_CURRENT_SOURCE_DIR}/relinker/tests/test_windows_tls_protected_entries.py $<TARGET_FILE:relinker>)
++        add_test(NAME windows_tls_counter_liveness COMMAND ${Python3_EXECUTABLE}
++            ${CMAKE_CURRENT_SOURCE_DIR}/relinker/tests/test_windows_tls_counter_liveness.py $<TARGET_FILE:relinker>)
++        set_tests_properties(windows_tls_counter_liveness PROPERTIES TIMEOUT 180)
+         add_test(NAME gs_trap_entry_roots COMMAND ${Python3_EXECUTABLE}
+             ${CMAKE_CURRENT_SOURCE_DIR}/relinker/tests/test_gs_trap_entry_roots.py $<TARGET_FILE:relinker>)
+         set_tests_properties(gs_trap_entry_roots PROPERTIES TIMEOUT 30)
+diff --git a/core/relinker/relinker/tests/test_windows_tls_counter_liveness.py b/core/relinker/relinker/tests/test_windows_tls_counter_liveness.py
+new file mode 100644
+--- /dev/null
++++ b/core/relinker/relinker/tests/test_windows_tls_counter_liveness.py
+@@ -0,0 +1,221 @@
++"""Execute converted TLS stubs: register liveness, flags, stack and red-zone guards.
++
++No game input is used. On Linux, use the upstream PE execution harness in a child
++process; on Windows, execute each converted fixture through the native PE loader.
++"""
++import argparse
++import json
++import os
++from pathlib import Path
++import re
++import struct
++import subprocess
++import sys
++import tempfile
++
++
++ENTRY = 0x200
++TLS = 0x3500
++PAYLOAD = 0x1122334455667788
++INITIAL = {reg: 0x100110000 + reg * 0x101 for reg in range(16)}
++CALLEE_SAVED = (3, 5, 6, 7, 12, 13, 14, 15)
++
++
++class Assembler:
++    def __init__(self):
++        self.code = bytearray()
++        self.branches = []
++
++    def raw(self, text):
++        self.code += bytes.fromhex(text)
++
++    def immediate(self, reg, value):
++        self.code += bytes((0x48 | (reg >> 3), 0xb8 | (reg & 7))) + struct.pack('<Q', value)
++
++    def store(self, reg, offset):
++        self.code += bytes((0x48 | ((reg >> 3) << 2), 0x89, 0x84 | ((reg & 7) << 3), 0x24)) + struct.pack('<i', offset)
++
++    def load(self, reg, offset):
++        self.code += bytes((0x48 | ((reg >> 3) << 2), 0x8b, 0x84 | ((reg & 7) << 3), 0x24)) + struct.pack('<i', offset)
++
++    def stack_address(self, reg, offset):
++        self.code += bytes((0x48 | ((reg >> 3) << 2), 0x8d, 0x84 | ((reg & 7) << 3), 0x24)) + struct.pack('<i', offset)
++
++    def not_equal(self):
++        self.raw('0f 85 00 00 00 00')
++        self.branches.append(len(self.code) - 4)
++
++    def compare_slot(self, offset, expected):
++        if isinstance(expected, tuple):
++            self.load(0, 0 if expected[0] == 'tp' else 4 * 8)
++            self.raw('48 8d 80')
++            self.code += struct.pack('<i', expected[1])
++        else:
++            self.immediate(0, expected)
++        self.raw('48 39 84 24')
++        self.code += struct.pack('<i', offset)
++        self.not_equal()
++
++    def finish(self):
++        self.raw('b8 2a 00 00 00 e9 05 00 00 00')
++        failure = len(self.code)
++        self.raw('b8 7b 00 00 00 48 8d a4 24 00 02 00 00')
++        for reg in reversed(CALLEE_SAVED):
++            self.code += (b'\x41' if reg >= 8 else b'') + bytes((0x58 | (reg & 7),))
++        self.raw('c3')
++        for position in self.branches:
++            struct.pack_into('<i', self.code, position, failure - position - 4)
++        return self.code
++
++
++def fixture(case, flags):
++    name, operations, changes, compact, setup, flag_mask, flag_result, memory = case
++    a = Assembler()
++    for reg in CALLEE_SAVED:
++        a.code += (b'\x41' if reg >= 8 else b'') + bytes((0x50 | (reg & 7),))
++    a.raw('48 8d a4 24 00 fe ff ff')
++    for offset, value in ((0x180, 42), (0x188, 43)):
++        a.immediate(0, value)
++        a.store(0, offset)
++    for reg, value in INITIAL.items():
++        if reg != 4:
++            a.immediate(reg, value)
++    a.store(4, 0x108)
++    expected = dict(INITIAL)
++    for reg, value in setup.items():
++        if isinstance(value, tuple):
++            a.stack_address(reg, value[1])
++        else:
++            a.immediate(reg, value)
++        expected[reg] = value
++    a.raw('68')
++    a.code += struct.pack('<I', flags)
++    a.raw('9d')
++    # PUSHFQ used to inspect flags touches -8; test all remaining red-zone slots.
++    for offset in range(-16, -129, -8):
++        a.raw('48 c7 44 24')
++        a.code += struct.pack('<bI', offset, 0x13579bdf)
++    a.raw('64 48 8b 04 25 00 00 00 00')
++    a.raw(operations)
++    expected.update(changes)
++    for reg in range(16):
++        a.store(reg, reg * 8)
++    a.raw('9c 58')
++    a.store(0, 0x100)
++    # Validate the thread pointer and actual copied TLS data, independently of the stub.
++    a.load(0, 0)
++    a.raw('48 39 00')
++    a.not_equal()
++    a.raw('48 8b 50 e0')
++    a.immediate(0, PAYLOAD)
++    a.raw('48 39 c2')
++    a.not_equal()
++    for reg in range(16):
++        if reg not in (0, 4):
++            a.compare_slot(reg * 8, expected[reg])
++    a.load(0, 0x108)
++    a.raw('48 39 84 24 20 00 00 00')
++    a.not_equal()
++    a.load(0, 0x100)
++    a.raw('25')
++    a.code += struct.pack('<I', flag_mask)
++    a.raw('3d')
++    a.code += struct.pack('<I', (flags if flag_result is None else flag_result) & flag_mask)
++    a.not_equal()
++    for offset in range(-16, -129, -8):
++        a.compare_slot(offset, 0x13579bdf)
++    for offset, value in memory.items():
++        a.compare_slot(offset, value)
++    body = a.finish()
++    assert ENTRY + len(body) < 0x3000
++    image = bytearray(0x4000)
++    image[:16] = b'\x7fELF\x02\x01\x01' + bytes(9)
++    struct.pack_into('<HHIQQQIHHHHHH', image, 16, 3, 62, 1, ENTRY, 64, 0, 0, 64, 56, 3, 64, 0, 0)
++    tags = [(5, 0x3200), (10, 1), (6, 0x3220), (11, 24), (0, 0)]
++    struct.pack_into('<IIQQQQQQ', image, 64, 1, 7, 0, 0, 0, len(image), len(image), 0x1000)
++    struct.pack_into('<IIQQQQQQ', image, 120, 2, 6, 0x3000, 0x3000, 0x3000, len(tags) * 16, len(tags) * 16, 8)
++    struct.pack_into('<IIQQQQQQ', image, 176, 7, 4, TLS, TLS, TLS, 32, 32, 16)
++    for index, tag in enumerate(tags):
++        struct.pack_into('<qQ', image, 0x3000 + index * 16, *tag)
++    struct.pack_into('<QQQQ', image, TLS, PAYLOAD, 0x1020304050607080, 0, 1)
++    image[ENTRY:ENTRY + len(body)] = body
++    return image
++
++
++def cases():
++    def c(name, operations, changes, compact, setup=None, mask=0x8d5, flags=None, memory=None):
++        return name, operations, changes, compact, setup or {}, mask, flags, memory or {}
++    return [
++        c('mov_ecx_immediate', 'b9 2a 00 00 00', {1: 42}, True),
++        c('mov_rcx_immediate', '48 b9 2a 00 00 00 00 00 00 00', {1: 42}, True),
++        c('mov_ecx_group', 'c7 c1 2a 00 00 00', {1: 42}, True),
++        c('mov_rcx_register', '48 89 d1', {1: INITIAL[2]}, True),
++        c('mov_ecx_register', '89 d1', {1: INITIAL[2] & 0xffffffff}, True),
++        c('mov_rcx_from_tls', '48 8b 48 e0', {1: PAYLOAD}, True),
++        c('mov_ecx_from_tls', '8b 48 e0', {1: PAYLOAD & 0xffffffff}, True),
++        c('lea_rcx_from_tls', '48 8d 48 f0', {1: ('tp', -16)}, True),
++        c('read_counter_first', '48 89 ca b9 2a 00 00 00', {2: INITIAL[1], 1: 42}, False),
++        c('self_move_is_read', '48 89 c9 48 89 ca b9 2a 00 00 00', {2: INITIAL[1], 1: 42}, False),
++        c('partial_cx_write', '66 b9 2a 00 48 89 ca b9 2a 00 00 00', {2: (INITIAL[1] & ~0xffff) | 42, 1: 42}, False),
++        c('partial_cl_write', 'b1 2a 48 89 ca b9 2a 00 00 00', {2: (INITIAL[1] & ~0xff) | 42, 1: 42}, False),
++        c('read_high_byte_ch', '0f b6 d5 b9 2a 00 00 00', {2: (INITIAL[1] >> 8) & 0xff, 1: 42}, False),
++        c('counter_address', '48 8b 09', {1: 42}, False, {1: ('sp', 0x180)}),
++        c('counter_sib_index', '48 8b 94 0c 80 01 00 00 b9 2a 00 00 00', {2: 43, 1: 42}, False, {1: 8}),
++        c('counter_lea_input', '48 8d 49 08', {1: INITIAL[1] + 8}, False),
++        c('store_old_counter', '48 89 8c 24 90 01 00 00 b9 2a 00 00 00', {1: 42}, False, memory={0x190: INITIAL[1]}),
++        c('implicit_cl_shift', '48 d3 e2 b9 2a 00 00 00', {1: 42, 2: 14}, False, {1: 1, 2: 7}, mask=0),
++        c('branch_reads_counter', 'e3 05 b9 2a 00 00 00', {1: 42}, False),
++        c('xor_ecx_zero', '31 c9', {1: 0}, True, mask=0x8c5, flags=0x44),
++        c('xor_rcx_zero', '48 31 c9', {1: 0}, True, mask=0x8c5, flags=0x44),
++        c('r9_is_not_counter', '49 89 f1 48 89 ca b9 2a 00 00 00', {9: INITIAL[6], 2: INITIAL[1], 1: 42}, False),
++        c('r9_immediate_is_not_counter', '41 b9 2a 00 00 00 48 89 ca b9 2a 00 00 00', {9: 42, 2: INITIAL[1], 1: 42}, False),
++        c('r9_address_is_safe', '49 8b 09', {1: 42}, True, {9: ('sp', 0x180)}),
++        c('r9_sib_index_is_safe', '4a 8b 94 0c 80 01 00 00 b9 2a 00 00 00', {2: 43, 1: 42}, True, {9: 8}),
++        c('extended_register_move', '4d 89 c8 b9 2a 00 00 00', {8: INITIAL[9], 1: 42}, True),
++        c('seven_nops_then_kill', '90 ' * 7 + 'b9 2a 00 00 00', {1: 42}, True),
++        c('lookahead_limit', '90 ' * 8 + 'b9 2a 00 00 00', {1: 42}, False),
++    ]
++
++
++def tls_code_size(pe):
++    header = struct.unpack_from('<I', pe, 0x3c)[0]
++    section_table = header + 24 + struct.unpack_from('<H', pe, header + 20)[0]
++    for index in range(struct.unpack_from('<H', pe, header + 6)[0]):
++        section = section_table + index * 40
++        if pe[section:section + 8].rstrip(b'\0') == b'.gtcode':
++            return struct.unpack_from('<I', pe, section + 8)[0]
++    raise AssertionError('Missing converted TLS code')
++
++
++def main():
++    parser = argparse.ArgumentParser()
++    parser.add_argument('relinker', type=Path)
++    parser.add_argument('--baseline', action='store_true')
++    parser.add_argument('--report', type=Path)
++    args = parser.parse_args()
++    relinker = args.relinker.resolve()
++    report = []
++    with tempfile.TemporaryDirectory(prefix='anyps5-tls-liveness-') as folder:
++        work = Path(folder)
++        for case in cases():
++            for flags in (0x202, 0xad7):
++                name = case[0] + '-' + hex(flags)
++                source, output = work / (name + '.elf'), work / (name + '.exe')
++                source.write_bytes(fixture(case, flags))
++                converted = subprocess.run([str(relinker), '--skip-sce-module', '--windows', 'unused-filter=0', str(source), str(output)], capture_output=True, text=True, timeout=30)
++                assert converted.returncode == 0, (name, converted.stdout, converted.stderr)
++                if not args.baseline:
++                    selected = re.search(r'Windows TLS: stackless loads (\d+)', converted.stdout + converted.stderr)
++                    assert selected and int(selected[1]) == int(case[3]), (name, converted.stdout, converted.stderr)
++                command = [str(output)] if os.name == 'nt' else [sys.executable, str(Path(__file__).with_name('windows_image_runner.py')), str(output), hex(0x10000 + ENTRY)]
++                ran = subprocess.run(command, capture_output=True, text=True, timeout=30)
++                assert ran.returncode == 42, (name, ran.returncode, ran.stdout, ran.stderr)
++                report.append(dict(case=name, stackless_expected=case[3], tls_code_bytes=tls_code_size(output.read_bytes())))
++    if args.report:
++        args.report.parent.mkdir(parents=True, exist_ok=True)
++        args.report.write_text(json.dumps(report, indent=2), encoding='utf-8')
++    print(f'PASS: {len(report)} converted TLS execution cases; registers, flags, stack and red zone checked.')
++
++
++if __name__ == '__main__':
++    main()
