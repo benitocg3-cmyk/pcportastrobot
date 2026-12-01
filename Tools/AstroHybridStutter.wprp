@@ -5,6 +5,11 @@
       <BufferSize Value="256" />
       <Buffers Value="1024" />
     </SystemCollector>
+    <SystemCollector Id="AstroFileKernel" Name="AstroHybrid Stutter File Kernel">
+      <BufferSize Value="256" />
+      <Buffers Value="512" />
+      <MaximumFileSize Value="2048" FileMode="Sequential" />
+    </SystemCollector>
     <SystemProvider Id="AstroSystem">
       <Keywords>
         <Keyword Value="CpuConfig" />
@@ -35,6 +40,15 @@
              DetailLevel="Verbose" LoggingMode="Memory">
       <Collectors>
         <SystemCollectorId Value="AstroKernel">
+          <SystemProviderId Value="AstroSystem" />
+        </SystemCollectorId>
+      </Collectors>
+    </Profile>
+    <Profile Id="AstroHybridStutter.Verbose.File" Name="AstroHybridStutter"
+             Description="Sequential stutter capture; keeps the beginning instead of wrapping"
+             DetailLevel="Verbose" LoggingMode="File">
+      <Collectors>
+        <SystemCollectorId Value="AstroFileKernel">
           <SystemProviderId Value="AstroSystem" />
         </SystemCollectorId>
       </Collectors>

@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$InstallRoot,
-    [ValidateRange(10, 60)][int]$Seconds = 30,
+    [ValidateRange(5, 30)][int]$Seconds = 15,
     [switch]$StopOnly,
     [switch]$Run
 )
@@ -15,6 +15,7 @@ $sessionFile = Join-Path $traceRoot 'active-session.json'
 $session = 'AstroHybridStutter'
 $capture = Join-Path $traceRoot ((Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 6))
 $trace = Join-Path $capture 'destructions.etl'
+$recordTemp = Join-Path $capture 'wpr-temp'
 foreach ($path in $profile, $wpr, (Join-Path $install 'AstroHybrid.exe')) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing $path" }
 }
@@ -22,7 +23,8 @@ if (-not $Run) {
     [ordered]@{
         installation = $install; duration_seconds = $Seconds; requires_administrator = $true
         launches_game = $false; changes_runtime_files = $false; stop_only = [bool]$StopOnly
-        recording_profile = $profile; recording_mode = 'Memory'; kernel_buffer_mib = 256
+        recording_profile = $profile; recording_mode = 'File'; kernel_buffer_mib = 128
+        maximum_trace_file_mib = 2048; minimum_free_space_gib = 5; overwrites_early_events = $false
         recording_session = $session; output_trace = $trace
     } | ConvertTo-Json
     return
@@ -58,15 +60,20 @@ $games = @(Get-Process -Name 'AstroBot*' -ErrorAction SilentlyContinue | Where-O
 })
 if ($games.Count -ne 1) { throw 'Lance d abord une seule instance du jeu avec ta methode habituelle, puis rejoins la zone qui ralentit.' }
 $game = $games[0]
+$drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($install))
+if ($drive.AvailableFreeSpace -lt 5GB) { throw 'Il faut au moins 5 Go libres pour la trace temporaire et sa sauvegarde.' }
+Write-Host 'CAPTURE COMPLETE V2 : fichier sequentiel, sans remplacement du debut.'
 Write-Host 'Le jeu doit avoir ete relance normalement depuis le dernier test GPU.'
 Write-Host 'Place-toi dans la zone ou les destructions provoquent les ralentissements.'
 $null = Read-Host 'Appuie sur Entree quand tu es pret. Tu auras ensuite cinq secondes pour retourner dans le jeu'
 New-Item -ItemType Directory -Path $capture -Force | Out-Null
+New-Item -ItemType Directory -Path $recordTemp -Force | Out-Null
 $metadata = [ordered]@{
     game_pid = $game.Id; game_path = $game.Path; duration_requested = $Seconds
     renderer_sha256 = (Get-FileHash -LiteralPath (Join-Path $runtime 'kyty_gpu.dll') -Algorithm SHA256).Hash
     profile = $profile; trace = $trace; session = $session
-    state = 'prepared'; error = $null
+    state = 'prepared'; error = $null; capture_version = 2; recording_mode = 'File'
+    kernel_buffer_mib = 128; maximum_trace_file_mib = 2048; stop_reason = 'duration'
 }
 $metadata | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $capture 'trace-info.json') -Encoding UTF8
 $settings = Join-Path $install 'Build\astrohybrid-settings.json'
@@ -75,7 +82,7 @@ Write-Host 'Retourne maintenant dans le jeu. Debut de la trace dans cinq seconde
 Start-Sleep -Seconds 5
 $started = $false
 try {
-    $startOutput = & $wpr -start ($profile + '!AstroHybridStutter') -instancename $session 2>&1 | Out-String
+    $startOutput = & $wpr -start ($profile + '!AstroHybridStutter.Verbose') -filemode -recordtempto $recordTemp -instancename $session 2>&1 | Out-String
     if ($LASTEXITCODE -ne 0) { throw "WPR ne peut pas demarrer : $startOutput" }
     $started = $true
     [ordered]@{session=$session;trace=$trace;active=$true} | ConvertTo-Json |
@@ -84,9 +91,19 @@ try {
     $metadata.started = (Get-Date).ToString('o')
     Write-Host "ENREGISTREMENT : bouge et detruis les objets pendant $Seconds secondes."
     $clock = [Diagnostics.Stopwatch]::StartNew()
+    $spaceCheckAt = 0.0
     while ($clock.Elapsed.TotalSeconds -lt $Seconds -and -not $game.HasExited) {
+        if ($clock.Elapsed.TotalSeconds -ge $spaceCheckAt) {
+            $spaceCheckAt = $clock.Elapsed.TotalSeconds + 1
+            if ($drive.AvailableFreeSpace -lt 3GB) {
+                $metadata.stop_reason = 'low_disk_space'
+                Write-Warning 'Espace disque bas : sauvegarde anticipee de la trace.'
+                break
+            }
+        }
         Start-Sleep -Milliseconds 250
     }
+    if ($game.HasExited) { $metadata.stop_reason = 'game_exited' }
     $metadata.recorded_seconds = [math]::Round($clock.Elapsed.TotalSeconds, 3)
 } catch {
     $metadata.error = $_.Exception.Message
@@ -103,6 +120,11 @@ try {
         $metadata.finished = (Get-Date).ToString('o')
         $metadata | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $capture 'trace-info.json') -Encoding UTF8
     }
+}
+try {
+    & (Join-Path $PSScriptRoot 'Test-StutterTrace.ps1') -TracePath $trace -ReportDirectory (Join-Path $capture 'quality')
+} catch {
+    Write-Warning ("La trace est sauvegardee, mais son controle de couverture n'a pas abouti : " + $_.Exception.Message)
 }
 foreach ($name in 'hybrid-run.out.log', 'hybrid-run.err.log') {
     $source = Join-Path $install ('Logs\' + $name)
