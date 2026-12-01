@@ -1,0 +1,37 @@
+name: Reversible destruction VFX preview
+on:
+  pull_request:
+    paths:
+      - 'Tools/particles_lite.py'
+      - 'Tools/particles-80.ps1'
+      - 'Tools/release/particles-80/**'
+      - 'Tools/release/package-particles-80.ps1'
+      - 'Tests/test_particles_lite.py'
+      - 'Tests/test_particles_wrapper.ps1'
+      - '.github/workflows/particle-profile.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  portable-profile:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Test synthetic particle rules and reversible overlay lifecycle
+        run: python -I -m unittest discover -s Tests -p test_particles_lite.py -v
+      - name: Exercise Windows wrapper without game content or activation
+        run: ./Tests/test_particles_wrapper.ps1
+      - name: Package tools only, never game assets
+        run: ./Tools/release/package-particles-80.ps1 -OutDirectory Build/particles-80-package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AstroHybrid-Particules-80
+          path: Build/particles-80-package/**
+          if-no-files-found: error
