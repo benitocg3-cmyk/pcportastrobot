@@ -1,0 +1,92 @@
+From 0100000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: AstroHybrid <noreply@localhost>
+Date: Tue, 1 Dec 2026 18:36:00 +0100
+Subject: [PATCH] perf: batch texture GC unprotects outside the cache lock
+
+Reuse the existing deferred-release protocol for texture collection. Keep
+watcher counts, shared-page protection, race reconciliation and the bounded
+overflow fallback intact. KYTY_GC_BATCH_UNPROTECT=0 restores the previous GC
+release path for comparison. No measured gameplay gain is claimed.
+
+diff --git a/src/graphics/host_gpu/renderer/cache/textureCache.cpp b/src/graphics/host_gpu/renderer/cache/textureCache.cpp
+--- a/src/graphics/host_gpu/renderer/cache/textureCache.cpp
++++ b/src/graphics/host_gpu/renderer/cache/textureCache.cpp
+@@ -6726,6 +6726,17 @@
+ }
+ 
+ void TextureCache::RunGarbageCollector() {
++	// Let adjacent released watches share host protection updates, and normally make those
++	// updates after the cache lock is released. Tightening/read watches stay synchronous;
++	// the page manager keeps its bounded-batch overflow fallback and race checks.
++	static const bool batch_unprotect = [] {
++		const auto* value = std::getenv("KYTY_GC_BATCH_UNPROTECT");
++		return value == nullptr || std::strcmp(value, "0") != 0;
++	}();
++	std::optional<PageManager::DeferUnprotectScope> defer_unprotect;
++	if (batch_unprotect) {
++		defer_unprotect.emplace();
++	}
+ 	std::scoped_lock lock {m_lock};
+ 	RetireIdlePartialImages();
+ 	const uint64_t tick = m_gc_tick++;
+diff --git a/tests/PageManagerTests.cpp b/tests/PageManagerTests.cpp
+--- a/tests/PageManagerTests.cpp
++++ b/tests/PageManagerTests.cpp
+@@ -575,6 +575,49 @@
+ 
+ // A release inside a scope changes the counts at once and the host only when the outermost scope
+ // ends; outside a scope, and with the switch off, releases stay synchronous.
++// Texture retirement releases several adjacent images while the cache lock is held.
++// A shared watch must survive, and the host updates must leave that critical section.
++void TestDeferredRetirementBatch(DeferMode mode) {
++  SetDeferMode(mode);
++  PageManager manager;
++  const auto page_size = manager.GetPageSize();
++  auto *memory = Allocate(page_size * 8);
++  const auto address = reinterpret_cast<uint64_t>(memory);
++  manager.UpdatePageWatchers<true>(address, page_size * 8);
++  manager.UpdatePageWatchers<true>(address + page_size * 3, page_size);
++  g_protection_calls = 0;
++  g_protection_ranges.clear();
++  std::mutex cache_lock;
++  if (mode != DeferMode::Off) {
++    g_before_protection = [&] {
++      const bool unlocked = cache_lock.try_lock();
++      Check(unlocked, "retirement host protection ran under the cache lock");
++      if (unlocked) {
++        cache_lock.unlock();
++      }
++    };
++  }
++  {
++    const PageManager::DeferUnprotectScope defer;
++    std::lock_guard lock(cache_lock);
++    for (uint64_t page = 0; page < 8; ++page) {
++      manager.UpdatePageWatchers<false>(address + page * page_size, page_size);
++    }
++    Check(g_protection_calls == (mode == DeferMode::Off ? 7u : 0u),
++          "retirement release did not respect its deferral mode");
++  }
++  Check(g_protection_calls == (mode == DeferMode::Off ? 7u : 2u),
++        "adjacent retirement releases were not combined around a shared watch");
++  Check(!g_before_protection, "retirement never applied its pending host update");
++  for (uint64_t page = 0; page < 8; ++page) {
++    Check(Protection(memory + page * page_size) ==
++              (page == 3 ? PAGE_READONLY : PAGE_READWRITE),
++          "retirement dropped a shared watch or left an unwatched page protected");
++  }
++  manager.UpdatePageWatchers<false>(address + page_size * 3, page_size);
++  Check(VirtualFree(memory, 0, MEM_RELEASE) != 0, "VirtualFree failed");
++}
++
+ void TestDeferredReleaseWaitsForScope(DeferMode mode) {
+   SetDeferMode(mode);
+   PageManager manager;
+@@ -1119,6 +1162,7 @@
+         "verify mode rejected a synchronous watcher change");
+ 
+   for (const auto mode : {DeferMode::Off, DeferMode::On, DeferMode::Verify}) {
++    TestDeferredRetirementBatch(mode);
+     TestDeferredReleaseWaitsForScope(mode);
+     TestDeferredReleaseRacingWatch(mode);
+     TestDeferredReleaseStress(mode);

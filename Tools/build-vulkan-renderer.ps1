@@ -66,9 +66,9 @@ Invoke-Checked git @('-C', $source, 'submodule', 'update', '--init', '--recursiv
 Invoke-Checked git @('-C', $source, 'config', 'user.name', 'AstroHybrid build')
 Invoke-Checked git @('-C', $source, 'config', 'user.email', 'build@localhost')
 $patches = @(Get-ChildItem -LiteralPath (Join-Path $root 'Source\kyty-hybrid') -Filter '*.patch' | Where-Object {
-    [int]$_.Name.Substring(0, 4) -le 97 -or $_.Name -eq '0099-perf-mesh-subgroup-ballot-reuse.patch'
+    [int]$_.Name.Substring(0, 4) -le 97 -or $_.Name -in @('0099-perf-mesh-subgroup-ballot-reuse.patch', '0100-perf-texture-gc-unprotect-batching.patch')
 } | Sort-Object Name)
-if ($patches.Count -ne 98) { throw "Expected 97 preserved runtime patches and the mesh optimization; got $($patches.Count)" }
+if ($patches.Count -ne 99) { throw "Expected 97 preserved runtime patches, mesh reuse and GC batching; got $($patches.Count)" }
 foreach ($patch in $patches) {
     Write-Host "Applying $($patch.Name)"
     Invoke-Checked git @('-C', $source, 'am', '--keep-cr', $patch.FullName)
@@ -106,9 +106,9 @@ $ninjaText = [IO.File]::ReadAllText((Join-Path $build 'build.ninja'))
 foreach ($define in 'KYTY_NGX=1', 'KYTY_STREAMLINE=1', 'KYTY_FFX=1') {
     if (-not $ninjaText.Contains($define)) { throw "Required renderer feature not compiled: $define" }
 }
-$targets = @('kyty_emulator', 'shader_cfg_tests', 'device_compat_tests', 'memory_tracker_tests', 'binding_path_tests', 'cp_recorder_tests', 'cp_sequencer_tests')
+$targets = @('kyty_emulator', 'shader_cfg_tests', 'device_compat_tests', 'memory_tracker_tests', 'binding_path_tests', 'cp_recorder_tests', 'cp_sequencer_tests', 'page_manager_tests', 'image_cache_gc_policy_tests')
 Invoke-Checked cmake (@('--build', $build, '--target') + $targets + @('--parallel', [string]$Parallel))
-Invoke-Checked ctest @('--test-dir', $build, '--output-on-failure', '--timeout', '180', '-R', '^(shader_cfg|device_compat|memory_tracker|binding_path|cp_recorder|cp_sequencer)$')
+Invoke-Checked ctest @('--test-dir', $build, '--output-on-failure', '--timeout', '180', '-R', '^(shader_cfg|device_compat|memory_tracker|binding_path|cp_recorder|cp_sequencer|page_manager|image_cache_gc_policy)$')
 $shaderTests = @(Get-ChildItem -LiteralPath $build -Recurse -File -Filter shader_cfg_tests.exe)
 if ($shaderTests.Count -ne 1) { throw 'Expected one shader test executable' }
 Invoke-Checked $shaderTests[0].FullName @('--mesh-indirect-only')
@@ -137,23 +137,24 @@ $manifest = [ordered]@{
     ngx_streamline_commit = '625db07d4bca5abc67d781c42af7e7fb0761f1b6'
     fidelityfx_commit = '7539ae8b6568ad29ed78a753404351daf3b5cca7'
     dlss = $true; streamline = $true; fsr = $true; xess = 'preserved canonical source'
-    optimization = 'Mesh-only, same-basic-block reuse of identical subgroup ballot predicates'
-    opt_out = 'KYTY_MESH_BALLOT_REUSE=0'; gameplay_fps_gain_measured = $false
+    optimization = 'Batch texture GC write-unprotects using the existing race-safe page manager; shader behavior unchanged from the mesh experiment'
+    opt_out = 'KYTY_GC_BATCH_UNPROTECT=0'; gameplay_fps_gain_measured = $false
     dll_sha256 = (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash
     patches = @($patches | ForEach-Object { [ordered]@{name=$_.Name;sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash} })
     submodules = @($submodules)
 }
 $manifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $artifact 'RENDERER-BUILD-INFO.json') -Encoding UTF8
-Copy-Item -LiteralPath (Join-Path $root 'Source\kyty-hybrid\0099-perf-mesh-subgroup-ballot-reuse.patch') -Destination $artifact
+foreach ($patch in $patches) { Copy-Item -LiteralPath $patch.FullName -Destination $artifact }
 @'
 Experimental AstroHybrid GPU runtime. No game files are included.
-This replaces the PS5-to-Vulkan shader translator in kyty_gpu.dll.
+This changes texture GC memory-protection scheduling in kyty_gpu.dll.
 Keep the complete existing official runtime and its NVIDIA/AMD/Intel DLLs.
 Do not replace the DLL while the game is running. Back up the current DLL first.
 GPU visual correctness and FPS must still be compared on the target PC.
-KYTY_MESH_BALLOT_REUSE=0 selects the original ballot emission for comparison.
+KYTY_GC_BATCH_UNPROTECT=0 selects the original GC unprotect path for comparison.
+The installed engine has not been changed automatically. This is an experimental candidate.
 Changing code generation rebuilds the program/pipeline cache; compare warmed runs.
 Source: https://github.com/benitocg3-cmyk/pcportastrobot (see fork_commit in manifest).
-Apply Source/kyty-hybrid/0001 through 0097 and 0099 to the pinned Kyty source.
+Apply Source/kyty-hybrid/0001 through 0097, 0099 and 0100 to the pinned Kyty source.
 '@ | Set-Content -LiteralPath (Join-Path $artifact 'RENDERER-README.txt') -Encoding UTF8
 Write-Host "Renderer ready: $dll"

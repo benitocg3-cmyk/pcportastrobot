@@ -1,8 +1,9 @@
-name: Vulkan shader translation
+name: Texture GC batching preview
 on:
   pull_request:
     paths:
       - 'Source/kyty-hybrid/0099-perf-mesh-subgroup-ballot-reuse.patch'
+      - 'Source/kyty-hybrid/0100-perf-texture-gc-unprotect-batching.patch'
       - 'Tools/build-vulkan-renderer.ps1'
       - 'Tools/renderer-symbol-report.py'
       - 'Tools/renderer-profile-rvas.json'
@@ -30,10 +31,6 @@ jobs:
           key: llvm-22.1.3-windows-msvc-72ca54c3
       - name: Rebuild renderer with preserved runtime features and run CPU shader tests
         run: ./Tools/build-vulkan-renderer.ps1
-      - name: Resolve profiled engine addresses against matching code
-        run: |
-          $symbolizer = Join-Path $env:RUNNER_TEMP 'llvm-22.1.3/bin/llvm-symbolizer.exe'
-          python -I ./Tools/renderer-symbol-report.py --dll Build/vulkan-renderer/artifact/kyty_gpu.dll --addresses Tools/renderer-profile-rvas.json --symbolizer $symbolizer --output Build/vulkan-renderer/artifact/RENDERER-SYMBOLS.json
       - uses: actions/cache/save@v4
         if: always() && env.ASTRO_LLVM_READY == 'true' && steps.llvm-cache.outputs.cache-hit != 'true'
         with:
@@ -41,7 +38,7 @@ jobs:
           key: llvm-22.1.3-windows-msvc-72ca54c3
       - uses: actions/upload-artifact@v4
         with:
-          name: AstroHybrid-MeshBallot-GPU-Windows-x64
+          name: AstroHybrid-GC-Batch-GPU-Windows-x64
           path: |
             Build/vulkan-renderer/artifact/kyty_gpu.dll
             Build/vulkan-renderer/artifact/kyty_gpu.pdb
