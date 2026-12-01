@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [ValidateSet('Prepare', 'Enable', 'Disable')][string]$Action = 'Prepare',
-    [string]$InstallRoot = (Split-Path -Parent $PSScriptRoot)
+    [string]$InstallRoot
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -35,6 +35,11 @@ function Find-ExistingPython {
 }
 
 try {
+    # Windows PowerShell may not populate PSScriptRoot during parameter binding.
+    # Resolve the portable default here, after the script body has started.
+    if ([string]::IsNullOrWhiteSpace($InstallRoot)) {
+        $InstallRoot = Split-Path -Parent $PSScriptRoot
+    }
     $install = (Resolve-Path -LiteralPath $InstallRoot).Path
     foreach ($file in 'AstroHybrid.exe', 'Run-AstroHybrid.bat') {
         if (-not (Test-Path -LiteralPath (Join-Path $install $file) -PathType Leaf)) {
