@@ -1,0 +1,22 @@
+name: Mod file routing tests
+on:
+  pull_request:
+    paths:
+      - 'Run-AstroHybrid.bat'
+      - 'Tools/resolve-mod-overlays.cmd'
+      - 'Tests/test_mod_overlay_routing.py'
+      - '.github/workflows/mod-overlay-routing.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows-routing:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Test real CMD routing without launching any game
+        run: python -I -m unittest discover -s Tests -p test_mod_overlay_routing.py -v

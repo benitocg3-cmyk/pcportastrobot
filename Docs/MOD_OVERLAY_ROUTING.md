@@ -1,0 +1,11 @@
+# Limit file probes for an effects-only mod folder
+
+The December 1 startup trace positively records 25 reads from 18 modified effect definitions in `mods`, including the Kratos breakable-column effect. The shared enemy-death effect was read from the original dump. This confirms that some overrides are consumed; it does not demonstrate a frame-rate improvement or identify every visible blue fragment.
+
+The same retained trace records 609,188 game-process `FileIoCreate` events below `mods`: 320,270 completed with path-not-found and 200,570 with name-not-found. These include repeated filesystem queries, not 609,188 distinct assets. The trace lost 56 buffers and file events stop around 48.7 seconds of a 72-second collection. Positive observations remain useful; completeness and a causal link to stutters are not established. No trace, game asset or proprietary binary is published here.
+
+The existing `/app0=<mods>` route sends every guest file through the optional mod lookup. AnyPS5's overlay resolver checks the guest prefix before resolving host components and checking a candidate file. For a profile whose files live entirely under `data/prein/effects/gfx`, use `/app0/data/prein/effects/gfx=<mods>/data/prein/effects/gfx`. Other guest folders then fail the prefix check before host-file probing.
+
+`Tools/resolve-mod-overlays.cmd` checks the folder layout once during normal launch. It selects the narrower prefix only for that known layout, keeps the full-root route for other layouts, preserves explicit user routing, and leaves routing unset for an empty effects tree. Adding mods elsewhere requires restarting the game so the layout is detected again. No persistent index or cached file contents are introduced. A launcher without the helper keeps its previous fallback behavior.
+
+This changes launch-time file routing; it does not change the renderer DLL, shaders, particle settings, gameplay speed, Steam or input. It prevents unrelated paths from reaching the mod lookup but makes no claim of stable 60 FPS. Tests exercise the actual CMD helper on synthetic spaced-path folders, mixed mods, explicit routes and empty folders without launching a game. Installation into the player's runtime and a gameplay comparison remain separate, user-authorized steps.
