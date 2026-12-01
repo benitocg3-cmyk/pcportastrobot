@@ -4,6 +4,9 @@ on:
     paths:
       - 'Tools/particles_lite.py'
       - 'Tools/particles-80.ps1'
+      - 'Tools/capture-effect-loads.ps1'
+      - 'Tools/AstroEffectFiles.wprp'
+      - 'Tools/release/package-effect-loads.ps1'
       - 'Tools/release/particles-80/**'
       - 'Tools/release/package-particles-80.ps1'
       - 'Tests/test_particles_lite.py'
@@ -34,4 +37,11 @@ jobs:
         with:
           name: AstroHybrid-Particules-80
           path: Build/particles-80-package/**
+          if-no-files-found: error
+      - name: Package file-load diagnostic without recording
+        run: ./Tools/release/package-effect-loads.ps1 -OutDirectory Build/effect-load-diagnostic
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AstroHybrid-Verification-Effets
+          path: Build/effect-load-diagnostic/**
           if-no-files-found: error

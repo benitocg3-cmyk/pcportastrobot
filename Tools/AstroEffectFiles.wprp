@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WindowsPerformanceRecorder Version="1.0" Author="AstroHybrid">
+  <Profiles>
+    <SystemCollector Id="EffectFileKernel" Name="AstroHybrid Effect File Reads">
+      <BufferSize Value="256" />
+      <Buffers Value="256" />
+      <MaximumFileSize Value="512" FileMode="Sequential" />
+    </SystemCollector>
+    <SystemProvider Id="EffectFileProvider">
+      <Keywords>
+        <Keyword Value="ProcessThread" />
+        <Keyword Value="Loader" />
+        <Keyword Value="FileIO" />
+        <Keyword Value="FileIOInit" />
+      </Keywords>
+    </SystemProvider>
+    <Profile Id="AstroEffectFiles.Verbose.File" Name="AstroEffectFiles"
+             Description="File reads from before game startup; no CPU samples or stacks"
+             DetailLevel="Verbose" LoggingMode="File">
+      <Collectors>
+        <SystemCollectorId Value="EffectFileKernel">
+          <SystemProviderId Value="EffectFileProvider" />
+        </SystemCollectorId>
+      </Collectors>
+    </Profile>
+  </Profiles>
+</WindowsPerformanceRecorder>

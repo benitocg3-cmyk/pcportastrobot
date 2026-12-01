@@ -44,4 +44,19 @@ $manifest = Get-Content -LiteralPath (Join-Path $pointer.prepared 'profile.json'
 if ($manifest.summary.emitters -ne 1 -or $manifest.files[0].changes[0].new -ne '24') { throw 'Unexpected prepared profile.' }
 if (Test-Path -LiteralPath (Join-Path $install 'mods')) { throw 'Prepare must never activate overrides.' }
 if ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ne $before) { throw 'Original fixture was modified.' }
+foreach ($file in 'capture-effect-loads.ps1', 'AstroEffectFiles.wprp') {
+    Copy-Item -LiteralPath (Join-Path $repo ('Tools\' + $file)) -Destination (Join-Path $portableTools $file)
+}
+$beforeFiles = @(Get-ChildItem -LiteralPath $install -Recurse -File).Count
+$dry = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $portableTools 'capture-effect-loads.ps1')
+if ($LASTEXITCODE -ne 0) { throw 'Effect-file diagnostic dry run failed.' }
+$plan = $dry | ConvertFrom-Json
+if ($plan.installation -ne $install -or -not $plan.starts_before_game -or $plan.launches_game -or $plan.changes_mods) {
+    throw 'Unexpected effect-file capture plan.'
+}
+if (@(Get-ChildItem -LiteralPath $install -Recurse -File).Count -ne $beforeFiles) { throw 'Dry run wrote files.' }
+$wpr = Join-Path $env:SystemRoot 'System32\wpr.exe'
+& $wpr -profiledetails ((Join-Path $portableTools 'AstroEffectFiles.wprp') + '!AstroEffectFiles.Verbose') -filemode
+if ($LASTEXITCODE -ne 0) { throw 'WPR rejected the file-event profile.' }
 Write-Host 'PASS: explicit root and portable default root from another working directory, spaced paths, BOM JSON, 30 -> 24, no activation, source intact.'
+Write-Host 'PASS: effect-file diagnostic dry run creates no files; WPR accepts the profile without recording.'

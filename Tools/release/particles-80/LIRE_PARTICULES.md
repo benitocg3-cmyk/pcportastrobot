@@ -1,5 +1,7 @@
 # Essai : �missions des effets de destruction � 80 %
 
+**�tat de validation : le premier retour en jeu ne constate aucune am�lioration visible.** Les remplacements sont install�s, mais leur chargement et leur effet � l'�cran restent � prouver. Plusieurs effets communs de mort des ennemis et leurs petits carr�s/symboles sont exclus de ce profil. Les tests de g�n�ration ne constituent pas une mesure de FPS ni du nombre r�el de particules affich�es.
+
 Ce compl�ment exp�rimental r�duit de **20 % au maximum** le nombre �mis par certains effets de poussi�re, fum�e et petits d�bris visuels lors des destructions. Les petites �missions de 1 � 4 particules sont conserv�es. Il ne garantit aucun gain de FPS : la simulation des objets, la physique, les collisions et la traduction graphique peuvent aussi limiter le jeu.
 
 Le g�n�rateur lit vos propres fichiers `.jpx` et cr�e des remplacements dans le dossier `mods` pris en charge par AstroHybrid. **Le dump original reste intact.** Aucun fichier du jeu n'est distribu� dans ce paquet. Aucun fichier de physique, objet interactif, dur�e de vie ou shader n'est modifi�. La validation visuelle et en jeu reste � faire ; arr�ter l'essai si un effet utile manque ou si une destruction se comporte diff�remment.
