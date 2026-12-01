@@ -1,0 +1,67 @@
+name: Package Vulkan translator preview
+on:
+  pull_request:
+    paths:
+      - 'Tools/release/package-vulkan-renderer.ps1'
+      - 'Tools/release/package-gpu-comparison.ps1'
+      - 'Tools/release/gpu-comparison/**'
+      - 'Tools/release/package-stutter-trace.ps1'
+      - 'Tools/release/stutter-trace/**'
+      - 'Tools/capture-stutter-trace.ps1'
+      - 'Tools/AstroHybridStutter.wprp'
+      - 'Tools/Test-StutterTrace.ps1'
+      - 'Tools/capture-gpu-passes.ps1'
+      - 'Tools/capture-renderer-profile.ps1'
+      - '.github/workflows/package-vulkan-preview.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare portable stutter diagnostic
+        run: ./Tools/release/package-stutter-trace.ps1 -OutDirectory Build/stutter-trace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AstroHybrid-Diagnostic-Saccades-Complet
+          path: Build/stutter-trace/**
+          if-no-files-found: error
+      - name: Prepare portable comparison scripts
+        run: ./Tools/release/package-gpu-comparison.ps1 -OutDirectory Build/gpu-comparison
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AstroHybrid-Comparaison-GPU
+          path: Build/gpu-comparison/**
+          if-no-files-found: error
+      - name: Require the tested renderer revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $run = Invoke-RestMethod -Headers @{Authorization="Bearer $env:GH_TOKEN";Accept='application/vnd.github+json'} -Uri 'https://api.github.com/repos/benitocg3-cmyk/pcportastrobot/actions/runs/46269592466'
+          if ($run.conclusion -ne 'success' -or $run.head_sha -ne 'e11c3fa50024b93a387f6aa0dd9a6ac257021f75') { throw 'The expected renderer build has not passed' }
+      - uses: actions/download-artifact@v4
+        with:
+          name: AstroHybrid-MeshBallot-GPU-Windows-x64
+          run-id: 46269592466
+          github-token: ${{ github.token }}
+          path: Build/compiled-renderer
+      - name: Package the GPU update and complete official installer
+        run: ./Tools/release/package-vulkan-renderer.ps1 -RendererDirectory Build/compiled-renderer -OutDirectory Build/vulkan-preview
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AstroHybrid-MeshBallot-GPU-Update
+          path: Build/vulkan-preview/gpu-update/**
+          include-hidden-files: true
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AstroHybrid-MeshBallot-Installer-Windows-x64
+          path: Build/vulkan-preview/installer/**
+          include-hidden-files: true
+          if-no-files-found: error

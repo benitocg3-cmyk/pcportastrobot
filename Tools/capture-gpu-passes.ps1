@@ -3,6 +3,8 @@ param(
     [Parameter(Mandatory = $true)][string]$InstallRoot,
     [ValidateRange(60, 900)][int]$Seconds = 180,
     [ValidateRange(30, 600)][int]$WaitForGameSeconds = 180,
+    [ValidateSet('Current', 'Baseline', 'Candidate')][string]$Variant = 'Current',
+    [switch]$StartImmediately,
     [switch]$Run
 )
 $ErrorActionPreference = 'Stop'
@@ -29,7 +31,7 @@ $profileDir = Join-Path $capture 'gpu-passes'
 $diagnostics = [ordered]@{
     KYTY_GPU_OP_PROFILE = '10'
     KYTY_GPU_OP_PROFILE_STAMPS = 'passes'
-    KYTY_GPU_OP_PROFILE_MAX = '60'
+    KYTY_GPU_OP_PROFILE_MAX = '120'
     KYTY_GPU_OP_PROFILE_DIR = $profileDir
     KYTY_GPU_OP_COUNTERS = '1'
     KYTY_FRAME_TIMES_LOG = (Join-Path $capture 'frames.csv')
@@ -37,10 +39,15 @@ $diagnostics = [ordered]@{
     KYTY_CP_GAP_STATS_INTERVAL_MS = '10000'
     KYTY_FAULT_COST_LOG = '10'
 }
+if ($Variant -ne 'Current') {
+    $diagnostics.KYTY_MESH_BALLOT_REUSE = $(if ($Variant -eq 'Baseline') { '0' } else { '1' })
+}
 $profilePlan = [ordered]@{
     installation = $install
     duration_seconds = $Seconds
     launches_game = $false
+    variant = $Variant
+    waits_until_player_ready = (-not $StartImmediately)
     temporary_file = $preset
     backup_file = (Join-Path $capture 'u59-preset.cmd.original')
     restores_original_after_game_starts = $true
@@ -50,6 +57,18 @@ $profilePlan = [ordered]@{
 if (-not $Run) {
     $profilePlan | ConvertTo-Json -Depth 5
     return
+}
+if ($Variant -ne 'Current') {
+    $activeDll = Join-Path $runtime 'kyty_gpu.dll'
+    $activeHash = (Get-FileHash -LiteralPath $activeDll -Algorithm SHA256).Hash
+    $matchingManifest = $false
+    foreach ($manifestPath in (Join-Path $runtime 'RENDERER-BUILD-INFO.json'), (Join-Path $install 'RENDERER-BUILD-INFO.json')) {
+        if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
+            $buildInfo = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+            if ($buildInfo.dll_sha256 -eq $activeHash) { $matchingManifest = $true; break }
+        }
+    }
+    if (-not $matchingManifest) { throw 'Installe le moteur experimental et son RENDERER-BUILD-INFO.json avant la comparaison. Aucun fichier de lancement n a ete modifie.' }
 }
 if (Get-Process -Name 'AstroBot*' -ErrorAction SilentlyContinue) {
     throw "Ferme d'abord le jeu, puis relance cette preparation. Le diagnostic doit etre active avant son demarrage."
@@ -118,6 +137,15 @@ try {
     if ($null -eq $gameId) { throw 'Le jeu n a pas ete lance dans le delai imparti.' }
     Restore-CapturePreset
     Write-Host 'Fichier de lancement restaure. Les diagnostics restent actifs dans cette session du jeu.'
+    if (-not $StartImmediately) {
+        Write-Host 'Prends le temps de rejoindre la zone a mesurer avec la camera souhaitee.'
+        $null = Read-Host 'Une fois sur place, reviens dans cette fenetre et appuie sur Entree pour commencer la mesure'
+    }
+    [ordered]@{
+        measurement_started = (Get-Date).ToString('o')
+        variant = $Variant
+        frame_log_bytes_before = $(if (Test-Path -LiteralPath $diagnostics.KYTY_FRAME_TIMES_LOG) { (Get-Item -LiteralPath $diagnostics.KYTY_FRAME_TIMES_LOG).Length } else { 0 })
+    } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $capture 'measurement-start.json') -Encoding UTF8
     & $captureScript -InstallRoot $install -Seconds $Seconds -Mode Attach -CaptureDirectory $capture -Run
 } catch {
     $failure = $_.Exception.Message

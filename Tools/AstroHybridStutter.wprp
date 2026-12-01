@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WindowsPerformanceRecorder Version="1.0" Author="AstroHybrid">
+  <Profiles>
+    <SystemCollector Id="AstroKernel" Name="AstroHybrid Stutter Kernel">
+      <BufferSize Value="256" />
+      <Buffers Value="1024" />
+    </SystemCollector>
+    <SystemCollector Id="AstroFileKernel" Name="AstroHybrid Stutter File Kernel">
+      <BufferSize Value="256" />
+      <Buffers Value="512" />
+      <MaximumFileSize Value="2048" FileMode="Sequential" />
+    </SystemCollector>
+    <SystemProvider Id="AstroSystem">
+      <Keywords>
+        <Keyword Value="CpuConfig" />
+        <Keyword Value="ProcessThread" />
+        <Keyword Value="Loader" />
+        <Keyword Value="CSwitch" />
+        <Keyword Value="ReadyThread" />
+        <Keyword Value="SampledProfile" />
+        <Keyword Value="DiskIO" />
+        <Keyword Value="DiskIOInit" />
+        <Keyword Value="FileIO" />
+        <Keyword Value="FileIOInit" />
+        <Keyword Value="HardFaults" />
+        <Keyword Value="DPC" />
+        <Keyword Value="Interrupt" />
+      </Keywords>
+      <Stacks>
+        <Stack Value="SampledProfile" />
+        <Stack Value="CSwitch" />
+        <Stack Value="ReadyThread" />
+        <Stack Value="DiskReadInit" />
+        <Stack Value="DiskWriteInit" />
+        <Stack Value="HardFault" />
+      </Stacks>
+    </SystemProvider>
+    <Profile Id="AstroHybridStutter.Verbose.Memory" Name="AstroHybridStutter"
+             Description="CPU scheduling, file reads and hard faults during game stutters"
+             DetailLevel="Verbose" LoggingMode="Memory">
+      <Collectors>
+        <SystemCollectorId Value="AstroKernel">
+          <SystemProviderId Value="AstroSystem" />
+        </SystemCollectorId>
+      </Collectors>
+    </Profile>
+    <Profile Id="AstroHybridStutter.Verbose.File" Name="AstroHybridStutter"
+             Description="Sequential stutter capture; keeps the beginning instead of wrapping"
+             DetailLevel="Verbose" LoggingMode="File">
+      <Collectors>
+        <SystemCollectorId Value="AstroFileKernel">
+          <SystemProviderId Value="AstroSystem" />
+        </SystemCollectorId>
+      </Collectors>
+    </Profile>
+  </Profiles>
+</WindowsPerformanceRecorder>
