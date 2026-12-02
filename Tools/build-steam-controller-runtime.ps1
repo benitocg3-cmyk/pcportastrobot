@@ -110,7 +110,7 @@ foreach ($define in 'KYTY_NGX=1', 'KYTY_STREAMLINE=1', 'KYTY_FFX=1') {
 }
 $targets = @('kyty_emulator', 'steam_controller_profile_tests', 'host_input_tests', 'controller_settings_tests')
 Invoke-Checked cmake (@('--build', $build, '--target') + $targets + @('--parallel', [string]$Parallel))
-Invoke-Checked ctest @('--test-dir', $build, '--output-on-failure', '--timeout', '180', '-R', '^(steam_controller_profile|host_input|controller_settings)$')
+Invoke-Checked ctest @('--test-dir', $build, '--output-on-failure', '--timeout', '180', '-R', '^(steam_controller_profile|host_input(_steam_profile|_steam_custom)?|controller_settings)$')
 $artifact = Join-Path $work 'artifact'
 New-Item -ItemType Directory -Path $artifact -Force | Out-Null
 $linkWrapper = Join-Path $work 'link-hybrid.py'
