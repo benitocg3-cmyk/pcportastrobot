@@ -8,6 +8,7 @@ on:
       - 'Source/kyty-hybrid/0102-perf-read-binding-range-signatures.patch'
       - 'Tools/test-read-range-policy.py'
       - 'Tools/run-native-memory-test.ps1'
+      - 'Tests/test_native_memory_wrapper.ps1'
       - 'Tools/release/native-memory/**'
       - 'Tools/test-upload-consumer-policy.py'
       - 'Tools/build-vulkan-renderer.ps1'
@@ -48,6 +49,8 @@ jobs:
         with:
           path: ${{ runner.temp }}/llvm-22.1.3
           key: llvm-22.1.3-windows-msvc-72ca54c3
+      - name: Validate isolated launcher modes without starting a game
+        run: ./Tests/test_native_memory_wrapper.ps1
       - name: Rebuild renderer with preserved runtime features and run CPU shader tests
         run: ./Tools/build-vulkan-renderer.ps1
       - uses: actions/cache/save@v4

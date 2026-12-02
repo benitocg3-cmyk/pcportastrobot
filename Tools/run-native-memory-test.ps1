@@ -23,11 +23,21 @@ if ((Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash -ine $manifest.dll_s
     throw 'La DLL ne correspond pas au manifeste : lancement annule.'
 }
 # Child-process environment only. Never change the preset, settings, input or system environment.
-$env:KYTY_UPLOAD_DMA_CONSUMER_CUT = if ($Mode -eq 'transferts') { '1' } else { '0' }
-$env:KYTY_READ_RANGE_SIGNATURES = if ($Mode -eq 'memoire') { '1' } else { '0' }
-$env:KYTY_BINDING_MEMO_STATS = '1'
-Write-Host "Mode : $Mode"
-Write-Host "Transferts : $env:KYTY_UPLOAD_DMA_CONSUMER_CUT ; memoire : $env:KYTY_READ_RANGE_SIGNATURES"
-Write-Host 'Le lanceur habituel va ouvrir. Garde les memes reglages pour comparer les modes.'
-Write-Host 'Un seul changement natif est actif par mode. Aucun enregistrement de performances automatique.'
-Start-Process -FilePath $launcher -WorkingDirectory $root -Wait
+$previous = @{}
+foreach ($name in 'KYTY_UPLOAD_DMA_CONSUMER_CUT', 'KYTY_READ_RANGE_SIGNATURES', 'KYTY_BINDING_MEMO_STATS') {
+    $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+}
+try {
+    $env:KYTY_UPLOAD_DMA_CONSUMER_CUT = if ($Mode -eq 'transferts') { '1' } else { '0' }
+    $env:KYTY_READ_RANGE_SIGNATURES = if ($Mode -eq 'memoire') { '1' } else { '0' }
+    $env:KYTY_BINDING_MEMO_STATS = '1'
+    Write-Host "Mode : $Mode"
+    Write-Host "Transferts : $env:KYTY_UPLOAD_DMA_CONSUMER_CUT ; memoire : $env:KYTY_READ_RANGE_SIGNATURES"
+    Write-Host 'Le lanceur habituel va ouvrir. Garde les memes reglages pour comparer les modes.'
+    Write-Host 'Un seul changement natif est actif par mode. Aucun enregistrement de performances automatique.'
+    Start-Process -FilePath $launcher -WorkingDirectory $root -Wait
+} finally {
+    foreach ($name in $previous.Keys) {
+        [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process')
+    }
+}
