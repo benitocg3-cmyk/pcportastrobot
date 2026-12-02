@@ -1,0 +1,32 @@
+name: Existing-runtime stutter diagnostic tools
+on:
+  pull_request:
+    paths:
+      - 'Tools/diagnose-native-stutter.ps1'
+      - 'Tools/release/native-diagnostic/**'
+      - 'Tests/test_native_stutter_diagnostic.ps1'
+      - '.github/workflows/native-stutter-diagnostic.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows-diagnostic-tools:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test real helper with all launches, input and waiting mocked
+        run: ./Tests/test_native_stutter_diagnostic.ps1
+      - name: Package tools without a renderer DLL
+        run: |
+          New-Item -ItemType Directory -Path Build/native-diagnostic-tools/Tools -Force | Out-Null
+          Copy-Item -LiteralPath Tools/diagnose-native-stutter.ps1 -Destination Build/native-diagnostic-tools/Tools
+          Copy-Item -LiteralPath Tools/release/native-diagnostic/Diagnostiquer_saccades.bat,Tools/release/native-diagnostic/LIRE_DIAGNOSTIC.txt -Destination Build/native-diagnostic-tools
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AstroHybrid-Diagnostic-Tools-No-DLL
+          path: Build/native-diagnostic-tools/
+          if-no-files-found: error
