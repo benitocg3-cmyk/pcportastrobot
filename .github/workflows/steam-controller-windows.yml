@@ -1,7 +1,9 @@
 name: Steam Controller complete Windows build
 
 on:
-  pull_request:
+  push:
+    branches:
+      - 'codex/steam-controller-2026'
     paths:
       - 'Source/kyty-hybrid/0098-*'
       - 'AstroHybrid.App/**'
