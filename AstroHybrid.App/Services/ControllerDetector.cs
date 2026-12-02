@@ -89,7 +89,13 @@ namespace AstroHybrid.App.Services
             var nameLower = name.ToLowerInvariant();
             var pnpLower = pnpId.ToLowerInvariant();
 
-            if (vid == 0x054C && (pid == 0x0CE6 || pid == 0x0DF2) ||
+            if (ControllerProfiles.IsSteamController(name, pnpId, vid, pid))
+            {
+                controller.Type = "Steam Controller";
+                controller.HasHaptics = true;
+                controller.HasMotionSensors = true;
+            }
+            else if (vid == 0x054C && (pid == 0x0CE6 || pid == 0x0DF2) ||
                 nameLower.Contains("dualsense") || nameLower.Contains("dual sense") || nameLower.Contains("wireless controller") ||
                 pnpLower.Contains("sony") && (pnpLower.Contains("dualsense") || pnpLower.Contains("ps5")) ||
                 pnpLower.Contains("vid_054c") && (pnpLower.Contains("pid_0ce6") || pnpLower.Contains("pid_0df2")))
@@ -291,11 +297,12 @@ namespace AstroHybrid.App.Services
 
         public string GetRecommendedControllerType(List<ControllerInfo> controllers)
         {
-            // Priority: DualSense > Switch Pro > Xbox > Generic
+            // Prefer pads with native motion support over XInput-only devices.
             var priority = new Dictionary<string, int>
             {
                 { "DualSense", 4 },
                 { "DualShock 4", 3 },
+                { "Steam Controller", 3 },
                 { "Switch Pro", 2 },
                 { "Xbox", 1 },
                 { "Generic", 0 }

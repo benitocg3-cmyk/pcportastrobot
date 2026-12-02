@@ -35,8 +35,11 @@
                     </Grid>
 
                     <TextBlock Style="{StaticResource MutedTextStyle}" Margin="0,8,0,0" TextWrapping="Wrap">
-                        Auto detects the controller you press. PlayStation and Switch Pro controllers support motion and haptics. Xbox controllers use View/Back button for tilt.
+                        Auto detects the controller you press. PlayStation, Switch Pro and native Steam Controller (2026) support motion and vibration. Xbox and Steam Input pads use View/Back for tilt.
                     </TextBlock>
+                    <TextBlock Text="{Binding SteamControllerNote}" Style="{StaticResource MutedTextStyle}"
+                               Margin="0,12,0,0" TextWrapping="Wrap"
+                               Visibility="{Binding IsSteamControllerSelected, Converter={StaticResource BooleanToVisibilityConverter}}"/>
                 </StackPanel>
             </Border>
 
@@ -104,7 +107,7 @@
                     </Grid>
 
                     <TextBlock Style="{StaticResource MutedTextStyle}" Margin="0,8,0,0" TextWrapping="Wrap">
-                        DualSense and Switch Pro controllers have built-in motion sensors. The tilt settings apply to Xbox and generic pads, which tilt with the right stick; a gentler strength helps where the game wants small, steady movements.
+                        DualSense, Switch Pro and native Steam Controller (2026) have motion sensors. The tilt settings apply when the pad has no gyro or motion controls are disabled. Steam Input pads can use View/Back and the right stick.
                     </TextBlock>
                 </StackPanel>
             </Border>

@@ -78,6 +78,7 @@ namespace AstroHybrid.App.Models
         public bool FrameGenAuto { get; set; } = false;
 
         [JsonPropertyName("pad")]
+        // Stable profile index; 5 = Steam Controller (2026), 0..4 retain their original meanings.
         public int Controller { get; set; } = 0;
 
         // Preset index used by older builds: 0 = Off, 1 = 40, 2 = 70, 3 = 100, 4 = 150 (percent).
@@ -251,7 +252,7 @@ namespace AstroHybrid.App.Models
             if (FrameGenMode < 0 || FrameGenMode > 4) FrameGenMode = 0;
             if (FrameGenTarget < 0 || FrameGenTarget > 6) FrameGenTarget = 2;
             if (DlssQuality < 0 || DlssQuality > 3) DlssQuality = 0;
-            if (Controller < 0 || Controller > 4) Controller = 0;
+            if (Controller < 0 || Controller >= ControllerProfiles.Values.Length) Controller = 0;
             DualSenseSpeakerVolume = Math.Max(0, Math.Min(100, DualSenseSpeakerVolume));
             if (CpPriority < 0 || CpPriority > 2) CpPriority = 2;
             if (Priority != "normal" && Priority != "abovenormal" && Priority != "high")
