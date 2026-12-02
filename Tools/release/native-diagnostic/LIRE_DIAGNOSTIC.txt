@@ -1,0 +1,29 @@
+DIAGNOSTIC DES SACCADES AVEC LA DLL ACTUELLE
+Ce test mesure le travail du moteur. Ce n'est pas un correctif ni un benchmark de FPS.
+Aucun remplacement de DLL et aucune modification de reglages ne sont necessaires.
+
+INSTALLATION DES DEUX OUTILS :
+- Mettre Diagnostiquer_saccades.bat a cote de AstroHybrid.exe.
+- Mettre Tools\diagnose-native-stutter.ps1 dans le dossier Tools de cette installation.
+Dans un depot source complet, le .bat peut aussi etre ouvert depuis son dossier
+Tools\release\native-diagnostic ; il trouve alors l'installation "astro exe".
+
+1. Fermer le jeu et le lanceur, puis ouvrir Diagnostiquer_saccades.bat.
+2. Lancer le jeu depuis le lanceur habituel et garder les reglages habituels.
+3. Aller dans la zone avec les ennemis/destructions. Le chronometre attend.
+4. Revenir a la console et appuyer sur Entree seulement une fois dans cette zone.
+5. Retourner au jeu pendant 60 secondes : bouger, combattre, casser des objets.
+6. Le dossier du resultat s'affiche. Le jeu reste ouvert ; le fermer normalement.
+7. Le prochain lancement habituel n'herite pas des options de ce diagnostic.
+
+Le temps pour atteindre la zone n'est pas limite et precede le debut du diagnostic.
+Aucun ETL, outil administrateur, modification de Steam, manette, effets ou Windows.
+Les deux essais precedents sont desactives pour cette mesure (transferts=0, memoire=0).
+Le compteur global de temps CP reste disponible dans la DLL installee ; les
+compteurs beaucoup plus detailles, retires de cette compilation, ne sont pas demandes.
+Les mesures ajoutent du travail : ne compare pas ces FPS aux anciens tests.
+
+Le dossier local garde les journaux avant et apres, l'heure de debut et le manifeste.
+Si le compteur CP est absent apres le debut choisi, le script invalide le diagnostic.
+Ne pas relancer le jeu apres un crash avant que le script ait archive ses journaux.
+Aucun fichier n'est envoye automatiquement.
