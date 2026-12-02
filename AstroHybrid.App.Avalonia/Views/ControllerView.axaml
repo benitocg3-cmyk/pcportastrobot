@@ -15,8 +15,9 @@
             <ComboBox Grid.Row="0" Grid.Column="1" x:Name="ControllerBox" Width="400"
                       HorizontalAlignment="Left" SelectionChanged="OnCommitted" />
             <TextBlock Grid.Row="1" Grid.Column="1" Classes="muted"
-                       Text="Auto detects the controller you press. PlayStation and Switch Pro controllers support motion and haptics. Xbox controllers use View/Back button for tilt." />
+                       Text="Auto detects the controller you press. PlayStation, Switch Pro and native Steam Controller (2026) support motion and vibration. Xbox and Steam Input pads use View/Back for tilt." />
           </Grid>
+          <TextBlock x:Name="SteamNote" Classes="muted" Margin="0,12,0,0" TextWrapping="Wrap" IsVisible="False" />
         </StackPanel>
       </Border>
 
@@ -52,7 +53,7 @@
           <TextBlock Classes="body" Margin="0,10,0,0" TextWrapping="Wrap"
                      Text="Publishes gyro and accelerometer samples from the detected pad to the game." />
           <TextBlock Classes="muted" Margin="0,8,0,0"
-                     Text="DualSense and Switch Pro controllers have built-in motion sensors. Xbox and generic pads use the View/Back button for tilt." />
+                     Text="DualSense, Switch Pro and native Steam Controller (2026) have motion sensors. Xbox, Steam Input and generic pads use View/Back and the right stick for tilt." />
         </StackPanel>
       </Border>
 
