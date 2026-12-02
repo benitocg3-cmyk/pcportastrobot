@@ -67,8 +67,42 @@ Le projet n'installe et ne publie pas de disposition Steam dans le compte utilis
 Le patch ajoute la cible CTest `steam_controller_profile` :
 
 ```sh
-cmake --build <build-kyty> --target steam_controller_profile_tests
-ctest --test-dir <build-kyty> -R '^steam_controller_profile$' --output-on-failure
+cmake --build <build-kyty> --target steam_controller_profile_tests host_input_tests controller_settings_tests
+ctest --test-dir <build-kyty> --output-on-failure -R '^(steam_controller_profile|host_input(_steam_profile|_steam_custom)?|controller_settings)
+```
+
+Elle vérifie les identités matérielles, les deux contacts, les coordonnées et le
+relâchement des boutons partagés. Les tests de `ControllerDetectorTests` couvrent
+la détection, la sauvegarde du profil et les variables de lancement. Aucun de ces
+tests ne remplace la validation matérielle des trois connexions, du mouvement et
+de la vibration.
+
+Dans les logs du jeu, une manette native doit apparaître dans la famille
+`Steam Controller (2026)`, avec ses capacités réelles `rumble` et `motion`.
+`ASTROHYBRID_PAD_PREFER=steam` sélectionne cette famille sans passer par le lanceur.
+`SDL_JOYSTICK_HIDAPI_STEAM=0` permet de désactiver explicitement le pilote Steam HID.
+
+Validation au 2 décembre 2026 : les interfaces Windows et Avalonia compilent en
+Release, les 84 tests du projet Windows passent, ainsi que les 27 contrôles C++ du
+profil. L'audit des dépendances du lanceur Windows passe également. Les projets de
+tests des services Linux compilent ; leur exécution demande un hôte Linux.
+
+La reconstruction complète du moteur Windows a réussi avec les 98 patches, LLVM
+22.1.3 et les intégrations graphiques existantes. Les cinq processus de tests natifs
+passent, dont les tests du traitement réel des boutons arrière, de leurs appuis
+simultanés, des relâchements, des appuis rapides et des liaisons personnalisées.
+Le paquet complet passe le contrôle `GameSetup.IsReleaseLayout = True` et l’audit
+des dépendances (11 assemblages, 23 références fournies).
+
+[Compilation complète et résultats](https://github.com/benitocg3-cmyk/pcportastrobot/actions/runs/46941886116).
+
+La validation en jeu avec la manette reste nécessaire avant de proposer la PR au
+dépôt d’origine. Les tests ciblés ne valident pas les échanges réels USB,
+Bluetooth ou Puck, les capteurs ni les moteurs de vibration.
+
+Référence des identités matérielles :
+[table de la version SDL épinglée](https://github.com/libsdl-org/SDL/blob/fa2c02bb6e21974a89ea9824bc53c9932abe5f9c/src/joystick/controller_list.h).
+
 ```
 
 Elle vérifie les identités matérielles, les deux contacts, les coordonnées et le
