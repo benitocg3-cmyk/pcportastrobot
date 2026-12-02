@@ -17,8 +17,10 @@ Windows, Linux et l'ancien lanceur Windows. Les anciens profils gardent leurs in
 4. Activer les commandes de mouvement pour utiliser le gyroscope. Sous Windows,
    l'option est dans **Advanced** ; sous Linux, dans **Controller > Motion Controls**.
    Le profil respecte le choix de désactiver les capteurs et la force de vibration.
-5. Si Steam intercepte la manette, désactiver Steam Input pour le raccourci concerné
-   ou quitter Steam, puis relancer le jeu.
+5. Quitter complètement Steam pour le mode natif, puis relancer le jeu. La
+   disposition de bureau de Steam peut envoyer des commandes clavier/souris en
+   parallèle des entrées natives. Sur ce modèle, Steam Input peut être imposé pour
+   les raccourcis lancés depuis Steam ; ne pas compter sur sa désactivation.
 
 | Entrée physique | Entrée transmise au jeu |
 |---|---|
@@ -35,10 +37,23 @@ Windows, Linux et l'ancien lanceur Windows. Les anciens profils gardent leurs in
 
 Le réglage existant « Hold / Press View/Back » s'applique aussi à L5. Les liaisons
 personnalisées `Pad:` et `Pad=Disabled` prennent la priorité sur les boutons du profil.
-Le clic gauche supplémentaire est exposé sous le nom `Misc2` pour les liaisons `Pad:`.
+Le bouton SDL `Misc2` reste accessible pour les liaisons `Pad:` personnalisées.
 Les deux contacts tactiles restent indépendants lorsqu'on utilise les pavés ensemble.
 
 La vibration utilise la sortie rumble de SDL, avec le réglage de force du lanceur.
+Sur les Puck Valve 28de:1304/1305, une force inférieure à 100 % applique aussi une
+atténuation haptique temporaire, car réduire uniquement les valeurs des moteurs
+ne réduit pas suffisamment la force ressentie sur le Puck testé. La valeur initiale
+de la manette est lue avant toute modification, puis restaurée et vérifiée à
+l'arrêt normal. Si la lecture ou la vérification échoue, la vibration de ce Puck
+est coupée plutôt que de conserver une sortie trop forte. Off n'émet aucune
+vibration. Relancer le jeu après un changement de force. Le gain minimal du
+matériel limite la différence entre les pourcentages les plus faibles.
+
+La correction ne modifie pas les réglages de sortie USB/Bluetooth ni ceux des
+autres familles de manettes. Les réglages de sortie peuvent rester temporairement
+ajustés si le processus est terminé de force avant son nettoyage.
+
 Le profil ne convertit pas les effets audio, les vibrations HD ni les gâchettes
 adaptatives de la DualSense. Les boutons Steam et Quick Access restent réservés au
 système/à Steam. Grip Sense et le toucher capacitif des sticks n'ont pas de liaison
@@ -64,11 +79,11 @@ Le projet n'installe et ne publie pas de disposition Steam dans le compte utilis
 
 ## Vérification
 
-Le patch ajoute la cible CTest `steam_controller_profile` :
+Le patch ajoute les cibles CTest du profil et de la gestion du gain :
 
 ```sh
-cmake --build <build-kyty> --target steam_controller_profile_tests host_input_tests controller_settings_tests
-ctest --test-dir <build-kyty> --output-on-failure -R '^(steam_controller_profile|host_input(_steam_profile|_steam_custom)?|controller_settings)
+cmake --build <build-kyty> --target steam_controller_profile_tests steam_controller_rumble_tests host_input_tests controller_settings_tests
+ctest --test-dir <build-kyty> --output-on-failure -R '^(steam_controller_(profile|rumble)|host_input(_steam_profile|_steam_custom)?|controller_settings)$'
 ```
 
 Elle vérifie les identités matérielles, les deux contacts, les coordonnées et le
@@ -87,43 +102,24 @@ Release, les 84 tests du projet Windows passent, ainsi que les 27 contrôles C++
 profil. L'audit des dépendances du lanceur Windows passe également. Les projets de
 tests des services Linux compilent ; leur exécution demande un hôte Linux.
 
-La reconstruction complète du moteur Windows a réussi avec les 98 patches, LLVM
-22.1.3 et les intégrations graphiques existantes. Les cinq processus de tests natifs
-passent, dont les tests du traitement réel des boutons arrière, de leurs appuis
-simultanés, des relâchements, des appuis rapides et des liaisons personnalisées.
-Le paquet complet passe le contrôle `GameSetup.IsReleaseLayout = True` et l’audit
-des dépendances (11 assemblages, 23 références fournies).
+La reconstruction Windows intégrant la correction du gain a réussi avec les 98
+patches, LLVM 22.1.3, PGO et les intégrations graphiques existantes. Les six
+processus de tests natifs passent, dont `steam_controller_rumble`. Le paquet
+complet passe `GameSetup.IsReleaseLayout = True` et l'audit des dépendances
+(11 assemblages, 23 références fournies).
 
-[Compilation complète et résultats](https://github.com/benitocg3-cmyk/pcportastrobot/actions/runs/46941886116).
+[Compilation complète et résultats](https://github.com/benitocg3-cmyk/pcportastrobot/actions/runs/46961934384).
 
-La validation en jeu avec la manette reste nécessaire avant de proposer la PR au
-dépôt d’origine. Les tests ciblés ne valident pas les échanges réels USB,
-Bluetooth ou Puck, les capteurs ni les moteurs de vibration.
+Le Puck 28de:1304 a été reconnu en jeu avec ses mesures brutes de gyroscope et
+d'accéléromètre ; les commandes de base fonctionnent avec Steam fermé. Le test
+matériel d'atténuation globale -3 vers -24 dB rend la vibration très faible, et
+le retour à -3 dB a été relu et vérifié. Les 126 contrôles C++ de la politique
+de gain et de restauration passent sous MSVC avec /W4 /WX et dans la compilation
+complète sous Clang.
 
-Référence des identités matérielles :
-[table de la version SDL épinglée](https://github.com/libsdl-org/SDL/blob/fa2c02bb6e21974a89ea9824bc53c9932abe5f9c/src/joystick/controller_list.h).
-
-```
-
-Elle vérifie les identités matérielles, les deux contacts, les coordonnées et le
-relâchement des boutons partagés. Les tests de `ControllerDetectorTests` couvrent
-la détection, la sauvegarde du profil et les variables de lancement. Aucun de ces
-tests ne remplace la validation matérielle des trois connexions, du mouvement et
-de la vibration.
-
-Dans les logs du jeu, une manette native doit apparaître dans la famille
-`Steam Controller (2026)`, avec ses capacités réelles `rumble` et `motion`.
-`ASTROHYBRID_PAD_PREFER=steam` sélectionne cette famille sans passer par le lanceur.
-`SDL_JOYSTICK_HIDAPI_STEAM=0` permet de désactiver explicitement le pilote Steam HID.
-
-Validation au 2 décembre 2026 : les interfaces Windows et Avalonia compilent en
-Release, les 84 tests du projet Windows passent, ainsi que les 27 contrôles C++ du
-profil. L'audit des dépendances du lanceur Windows passe également. Les projets de
-tests des services Linux compilent ; leur exécution demande un hôte Linux.
-
-La reconstruction complète du moteur Kyty et la validation en jeu avec la manette
-restent nécessaires. Les tests C++ ciblés vérifient le traitement des entrées sans
-valider les échanges réels USB, Bluetooth ou Puck.
+La nouvelle DLL attend encore la validation du réglage de force dans le jeu.
+Les contrôles automatisés ne remplacent pas les essais matériels USB, Bluetooth
+et Puck, notamment des deux contacts tactiles.
 
 Référence des identités matérielles :
 [table de la version SDL épinglée](https://github.com/libsdl-org/SDL/blob/fa2c02bb6e21974a89ea9824bc53c9932abe5f9c/src/joystick/controller_list.h).

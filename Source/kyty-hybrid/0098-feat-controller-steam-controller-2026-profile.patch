@@ -18,21 +18,25 @@ and vibration. No DualSense trigger, speaker or HD haptic effects are claimed.
 Add a focused CTest target for device IDs, touch contacts and alias releases.
 ---
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 327d8e2..ef9b0c8 100644
+index 327d8e2..b0f6ed5 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -2448,7 +2448,14 @@ if(BUILD_TESTING)
+@@ -2448,7 +2448,18 @@ if(BUILD_TESTING)
  	set_tests_properties(${kyty_test_names} PROPERTIES FAIL_REGULAR_EXPRESSION
  		"Tests: failed: ;Tests: [^\n]* failed at ;Tests: [^\n]* failed: ;FAILED: ;test failed: ;SaveDataMemoryTests:[0-9]+: ")
  
 +	add_executable(steam_controller_profile_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/steamControllerProfileTests.cpp")
 +	target_include_directories(steam_controller_profile_tests PRIVATE "${KYTY_SOURCE_DIR}")
 +	add_test(NAME steam_controller_profile COMMAND $<TARGET_FILE:steam_controller_profile_tests>)
++	add_executable(steam_controller_rumble_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/steamControllerRumbleTests.cpp")
++	target_include_directories(steam_controller_rumble_tests PRIVATE "${KYTY_SOURCE_DIR}")
++	add_test(NAME steam_controller_rumble COMMAND $<TARGET_FILE:steam_controller_rumble_tests>)
 +	add_test(NAME host_input_steam_profile COMMAND $<TARGET_FILE:host_input_tests> --steam-profile)
 +	add_test(NAME host_input_steam_custom COMMAND $<TARGET_FILE:host_input_tests> --steam-custom)
 +
  	add_custom_target(kyty_tests DEPENDS
 +		steam_controller_profile_tests
++		steam_controller_rumble_tests
  		hang_watchdog_tests
  		ime_dialog_tests
  		shader_cfg_tests
@@ -146,18 +150,57 @@ index b035cf7..39ab39c 100644
  		EXIT("%s\n", SDL_GetError());
  	}
 diff --git a/src/libs/controller.cpp b/src/libs/controller.cpp
-index b77ecfb..192ca73 100644
+index b77ecfb..7d009e1 100644
 --- a/src/libs/controller.cpp
 +++ b/src/libs/controller.cpp
-@@ -14,6 +14,7 @@
+@@ -14,6 +14,8 @@
  #include "libs/gyroBias.h"
  #include "libs/libs.h"
  #include "libs/padData.h"
 +#include "libs/steamControllerProfile.h"
++#include "libs/steamControllerRumbleSDL.h"
  
  #include <algorithm>
  #include <array>
-@@ -1328,12 +1329,17 @@ static void RefreshPlayers() {
+@@ -530,6 +532,7 @@ void EmergencyShutdown() {
+ 			pads.push_back(pad);
+ 		}
+ 	}
++	SteamControllerRumbleSDL::RestoreAll();
+ 	if (!pads.empty()) {
+ 		SDL_Delay(RELEASE_FLUSH_MS);
+ 		for (auto* pad: pads) {
+@@ -580,6 +583,7 @@ void GameController::SetDevices(int active_id) {
+ 	if (active_id != HOST_INPUT_CONTROLLER_ID && active_id != -1) {
+ 		if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(active_id));
+ 		    pad != nullptr) {
++			SteamControllerRumbleSDL::Configure(pad);
+ 			if (const auto& color = Config::GetControllerColor(); color && SupportsRgbLed(pad)) {
+ 				(void)SDL_SetGamepadLED(pad, (*color)[0], (*color)[1], (*color)[2]);
+ 			}
+@@ -1008,6 +1012,9 @@ static void StopHostPad(SDL_Gamepad* pad) {
+ 		(void)SDL_SendGamepadEffect(pad, &effect, sizeof(effect));
+ 	}
+ 	(void)SDL_RumbleGamepad(pad, 0, 0, 0);
++	if (SteamControllerRumbleSDL::Managed(pad)) {
++		SteamControllerRumbleSDL::Restore(SDL_GetGamepadID(pad));
++	}
+ 	if (SupportsRgbLed(pad)) {
+ 		(void)SDL_SetGamepadLED(pad, 0, 0, 0);
+ 	}
+@@ -1080,6 +1087,11 @@ void GameController::SendVibration(const VibrationRequest& req) const {
+ 
+ 	SDL_LockJoysticks();
+ 	if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(req.active_id)); pad != nullptr) {
++		if ((req.large_motor != 0 || req.small_motor != 0) && !SteamControllerRumbleSDL::Allow(pad)) {
++			(void)SDL_RumbleGamepad(pad, 0, 0, 0);
++			SDL_UnlockJoysticks();
++			return;
++		}
+ 		const auto large = HostRumble(req.active_id, req.large_motor);
+ 		const auto small = HostRumble(req.active_id, req.small_motor);
+ 		if (!SDL_RumbleGamepad(pad, large, small, req.duration)) {
+@@ -1328,12 +1340,17 @@ static void RefreshPlayers() {
  
  // ASTROHYBRID_PAD_PREFER (default unset: the first pad connected stays player 1, the only player
  // the relay sends to the game): which pad plays. "auto": the pad last connected or pressed takes
@@ -177,7 +220,7 @@ index b77ecfb..192ca73 100644
  	switch (SDL_GetGamepadTypeForID(static_cast<SDL_JoystickID>(id))) {
  		case SDL_GAMEPAD_TYPE_PS3:
  		case SDL_GAMEPAD_TYPE_PS4:
-@@ -1368,6 +1374,9 @@ static int PadPreference() {
+@@ -1368,6 +1385,9 @@ static int PadPreference() {
  		if (v == "generic") {
  			return 1 + static_cast<int>(PadFamily::Generic);
  		}
@@ -187,13 +230,32 @@ index b77ecfb..192ca73 100644
  		return 0;
  	}();
  	return mode;
-@@ -1378,6 +1387,7 @@ static const char* FamilyName(PadFamily family) {
+@@ -1378,6 +1398,7 @@ static const char* FamilyName(PadFamily family) {
  		case PadFamily::PlayStation: return "PlayStation";
  		case PadFamily::Xbox: return "Xbox";
  		case PadFamily::Switch: return "Switch";
 +		case PadFamily::Steam: return "Steam Controller (2026)";
  		default: return "generic";
  	}
+ }
+@@ -1419,7 +1440,9 @@ static bool MakePlayerOne(int id) {
+ 	std::fflush(stderr);
+ 	if (FamilyOf(id) != PadFamily::PlayStation) {
+ 		if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(id))) {
+-			(void)SDL_RumbleGamepad(pad, 0x6000, 0x6000, 150);
++			if (SteamControllerRumbleSDL::Allow(pad)) {
++				(void)SDL_RumbleGamepad(pad, HostRumble(id, 96), HostRumble(id, 96), 150);
++			}
+ 		}
+ 	}
+ 	return true;
+@@ -1475,6 +1498,7 @@ void Connect(int id) {
+ 
+ void Disconnect(int id) {
+ 	Common::LockGuard lock(g_router_mutex);
++	SteamControllerRumbleSDL::Restore(static_cast<SDL_JoystickID>(id));
+ 	std::erase_if(g_pad_players, [id](const auto& pad) { return pad.first == id; });
+ 	RefreshPlayers();
  }
 diff --git a/src/libs/steamControllerProfile.h b/src/libs/steamControllerProfile.h
 new file mode 100644
@@ -252,6 +314,276 @@ index 0000000..8e41a9f
 +}
 +
 +} // namespace Libs::SteamControllerProfile
+diff --git a/src/libs/steamControllerRumble.h b/src/libs/steamControllerRumble.h
+new file mode 100644
+index 0000000..ccee0c0
+--- /dev/null
++++ b/src/libs/steamControllerRumble.h
+@@ -0,0 +1,112 @@
++#pragma once
++
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <cstdint>
++#include <optional>
++#include <span>
++
++namespace Libs::Controller::SteamControllerRumble {
++
++constexpr std::int16_t MinGain = -24;
++constexpr std::int16_t MaxGain = 6;
++constexpr std::uint8_t MasterGainSetting = 76;
++
++constexpr bool IsPuck(std::uint16_t vendor, std::uint16_t product) {
++    return vendor == 0x28de && (product == 0x1304 || product == 0x1305);
++}
++constexpr bool ValidGain(std::int16_t gain) { return gain >= MinGain && gain <= MaxGain; }
++
++inline std::int16_t GainForPercent(std::int16_t original, int percent) {
++    if (percent <= 0) return MinGain;
++    if (percent >= 100) return original;
++    const auto gain = std::lround(original + 20.0 * std::log10(percent / 100.0));
++    return static_cast<std::int16_t>(std::clamp(gain, static_cast<long>(MinGain), static_cast<long>(original)));
++}
++
++inline std::array<std::uint8_t, 65> ReadGainReport() {
++    std::array<std::uint8_t, 65> report {};
++    report[0] = 1; report[1] = 0x89; report[2] = 3; report[3] = MasterGainSetting;
++    return report;
++}
++inline std::array<std::uint8_t, 65> WriteGainReport(std::int16_t gain) {
++    auto report = ReadGainReport();
++    report[1] = 0x87;
++    const auto bits = static_cast<std::uint16_t>(gain);
++    report[4] = static_cast<std::uint8_t>(bits);
++    report[5] = static_cast<std::uint8_t>(bits >> 8);
++    return report;
++}
++inline std::optional<std::int16_t> ParseGain(std::span<const std::uint8_t> report) {
++    if (report.size() < 6 || report[1] != 0x89 || report[2] % 3 != 0 ||
++        static_cast<std::size_t>(report[2]) > report.size() - 3) return {};
++    for (std::size_t offset = 3; offset + 3 <= 3u + report[2]; offset += 3) {
++        if (report[offset] == MasterGainSetting) {
++            const auto bits = static_cast<std::uint16_t>(report[offset + 1] | (report[offset + 2] << 8));
++            return static_cast<std::int16_t>(bits);
++        }
++    }
++    return {};
++}
++
++struct Port {
++    virtual ~Port() = default;
++    virtual bool Read(std::int16_t& gain) = 0;
++    virtual bool Write(std::int16_t gain) = 0;
++};
++
++// The original controller value belongs to the user. Never replace that baseline
++// with our own attenuated value, including after a failed verification or restore.
++class GainLease {
++public:
++    bool Apply(Port& port, int percent) {
++        ready_ = false;
++        if (percent <= 0) { (void)Restore(port); return false; }
++        if (percent >= 100) { ready_ = Restore(port); return ready_; }
++        if (!original_) {
++            std::int16_t gain {};
++            if (!port.Read(gain) || !ValidGain(gain)) return false;
++            original_ = gain;
++        }
++        const auto target = GainForPercent(*original_, percent);
++        if ((!changed_ && target == *original_) || (verified_target_ && *verified_target_ == target)) {
++            ready_ = true;
++            return true;
++        }
++        verified_target_.reset();
++        changed_ = true; // A transport failure may happen after the device accepted the write.
++        if (!WriteVerified(port, target)) {
++            (void)Restore(port);
++            return false;
++        }
++        verified_target_ = target;
++        ready_ = true;
++        return true;
++    }
++    bool Restore(Port& port) {
++        ready_ = false;
++        if (!changed_) return true;
++        verified_target_.reset();
++        if (!original_ || !WriteVerified(port, *original_)) return false;
++        changed_ = false;
++        verified_target_.reset();
++        return true;
++    }
++    bool Ready() const { return ready_; }
++    bool Changed() const { return changed_; }
++    std::optional<std::int16_t> Original() const { return original_; }
++    std::optional<std::int16_t> Target() const { return verified_target_; }
++
++private:
++    static bool WriteVerified(Port& port, std::int16_t gain) {
++        std::int16_t actual {};
++        return port.Write(gain) && port.Read(actual) && actual == gain;
++    }
++    std::optional<std::int16_t> original_;
++    std::optional<std::int16_t> verified_target_;
++    bool changed_ = false;
++    bool ready_ = false;
++};
++
++} // namespace Libs::Controller::SteamControllerRumble
+diff --git a/src/libs/steamControllerRumbleSDL.h b/src/libs/steamControllerRumbleSDL.h
+new file mode 100644
+index 0000000..f0dca3c
+--- /dev/null
++++ b/src/libs/steamControllerRumbleSDL.h
+@@ -0,0 +1,146 @@
++#pragma once
++
++#include <SDL3/SDL.h>
++#include <SDL3/SDL_hidapi.h>
++#include "libs/steamControllerRumble.h"
++
++#include <cstdio>
++#include <cstdlib>
++#include <map>
++#include <mutex>
++#include <string>
++
++namespace Libs::Controller::SteamControllerRumbleSDL {
++
++inline int Strength() {
++    static const int percent = [] {
++        const char* text = std::getenv("ASTROHYBRID_RUMBLE_SCALE");
++        return text != nullptr ? std::clamp(std::atoi(text), 0, 200) : 100;
++    }();
++    return percent;
++}
++inline bool Managed(SDL_Gamepad* pad) {
++    return pad != nullptr && SteamControllerRumble::IsPuck(SDL_GetGamepadVendor(pad), SDL_GetGamepadProduct(pad));
++}
++
++class HidPort final : public SteamControllerRumble::Port {
++public:
++    explicit HidPort(const std::string& path) : device_(SDL_hid_open_path(path.c_str())) {}
++    ~HidPort() override { if (device_ != nullptr) (void)SDL_hid_close(device_); }
++    bool Read(std::int16_t& gain) override {
++        if (device_ == nullptr) return false;
++        for (const std::size_t length : {64u, 65u}) {
++            auto request = SteamControllerRumble::ReadGainReport();
++            if (SDL_hid_send_feature_report(device_, request.data(), length) < 0) continue;
++            for (int attempt = 0; attempt < 8; ++attempt) {
++                SDL_Delay(20);
++                std::array<std::uint8_t, 65> response {}; response[0] = 1;
++                const int count = SDL_hid_get_feature_report(device_, response.data(), length);
++                if (count < 6) continue;
++                const auto parsed = SteamControllerRumble::ParseGain(
++                    std::span<const std::uint8_t>(response.data(), std::min(length, static_cast<std::size_t>(count))));
++                if (parsed) { gain = *parsed; feature_length_ = length; return true; }
++            }
++        }
++        return false;
++    }
++    bool Write(std::int16_t gain) override {
++        if (device_ == nullptr || !SteamControllerRumble::ValidGain(gain)) return false;
++        const auto request = SteamControllerRumble::WriteGainReport(gain);
++        if (SDL_hid_send_feature_report(device_, request.data(), feature_length_) >= 0) return true;
++        feature_length_ = feature_length_ == 64 ? 65 : 64;
++        return SDL_hid_send_feature_report(device_, request.data(), feature_length_) >= 0;
++    }
++    HidPort(const HidPort&) = delete;
++    HidPort& operator=(const HidPort&) = delete;
++
++private:
++    SDL_hid_device* device_ {};
++    std::size_t feature_length_ = 64;
++};
++
++struct Entry {
++    std::string path;
++    SteamControllerRumble::GainLease gain;
++    int attempts = 0;
++    Uint64 next_attempt = 0;
++};
++inline std::map<SDL_JoystickID, Entry>& Entries() { static std::map<SDL_JoystickID, Entry> entries; return entries; }
++inline std::mutex& Mutex() { static std::mutex mutex; return mutex; }
++struct JoystickLock {
++    JoystickLock() { SDL_LockJoysticks(); }
++    ~JoystickLock() { SDL_UnlockJoysticks(); }
++};
++
++// Caller holds both locks, always in SDL -> adapter order. Feature queries do not
++// race SDL's lizard-mode/sensor writes on the same controller interface.
++inline bool EnsureLocked(SDL_Gamepad* pad) {
++    if (Strength() == 0) return false;
++    if (Strength() >= 100) return true;
++    if (!SDL_GamepadConnected(pad)) return false;
++    const char* path = SDL_GetGamepadPath(pad);
++    if (path == nullptr || path[0] == '\0') return false;
++    const auto id = SDL_GetGamepadID(pad);
++    auto& entry = Entries()[id];
++    if (entry.path.empty()) entry.path = path;
++    if (entry.path != path) return false;
++    if (entry.gain.Ready()) return true;
++    const auto now = SDL_GetTicks();
++    if (entry.attempts >= 3 || now < entry.next_attempt) return false;
++    ++entry.attempts;
++    entry.next_attempt = now + 1000;
++    HidPort port(entry.path);
++    if (!entry.gain.Apply(port, Strength())) {
++        std::fprintf(stderr, "Steam Controller Puck %u: rumble muted; gain setup/verification failed (attempt %d)\n", id, entry.attempts);
++        std::fflush(stderr);
++        return false;
++    }
++    std::fprintf(stderr, "Steam Controller Puck %u: rumble %d%%, gain %d -> %d dB (verified)\n", id, Strength(),
++                 static_cast<int>(*entry.gain.Original()), static_cast<int>(entry.gain.Target().value_or(*entry.gain.Original())));
++    std::fflush(stderr);
++    return true;
++}
++inline void Configure(SDL_Gamepad* pad) {
++    JoystickLock joystick_lock;
++    if (!Managed(pad)) return;
++    std::lock_guard lock(Mutex());
++    (void)EnsureLocked(pad);
++}
++inline bool Allow(SDL_Gamepad* pad) {
++    JoystickLock joystick_lock;
++    if (!Managed(pad)) return true;
++    std::lock_guard lock(Mutex());
++    return EnsureLocked(pad);
++}
++inline bool RestoreEntryLocked(SDL_JoystickID id, Entry& entry) {
++    if (!entry.gain.Changed()) return true;
++    auto* pad = SDL_GetGamepadFromID(id);
++    const char* current_path = pad != nullptr && SDL_GamepadConnected(pad) ? SDL_GetGamepadPath(pad) : nullptr;
++    if (current_path == nullptr || entry.path != current_path) {
++        // Never replay a previous controller's saved value to another device that
++        // later occupies the same Puck slot. A removed device cannot be restored.
++        std::fprintf(stderr, "Steam Controller Puck %u: gain restoration unavailable after device removal\n", id);
++        std::fflush(stderr);
++        return true;
++    }
++    HidPort port(entry.path);
++    const bool restored = entry.gain.Restore(port);
++    std::fprintf(stderr, "Steam Controller Puck %u: original gain %s\n", id, restored ? "restored and verified" : "RESTORE NOT VERIFIED");
++    std::fflush(stderr);
++    return restored;
++}
++inline void Restore(SDL_JoystickID id) {
++    JoystickLock joystick_lock;
++    std::lock_guard lock(Mutex());
++    const auto found = Entries().find(id);
++    if (found != Entries().end() && RestoreEntryLocked(id, found->second)) Entries().erase(found);
++}
++inline void RestoreAll() {
++    JoystickLock joystick_lock;
++    std::lock_guard lock(Mutex());
++    for (auto it = Entries().begin(); it != Entries().end();) {
++        if (RestoreEntryLocked(it->first, it->second)) it = Entries().erase(it); else ++it;
++    }
++}
++
++} // namespace Libs::Controller::SteamControllerRumbleSDL
 diff --git a/tests/ControllerSettingsTests.cpp b/tests/ControllerSettingsTests.cpp
 index 773551c..9d522a1 100644
 --- a/tests/ControllerSettingsTests.cpp
@@ -510,4 +842,96 @@ index 0000000..fa46527
 +	check(!event(0, false), "fresh physical snapshot after reconnect or player switch");
 +	std::printf("Steam controller profile: %d checks, %d failures\n", checks, failures);
 +	return failures == 0 ? 0 : 1;
++}
+diff --git a/tests/steamControllerRumbleTests.cpp b/tests/steamControllerRumbleTests.cpp
+new file mode 100644
+index 0000000..1c18d17
+--- /dev/null
++++ b/tests/steamControllerRumbleTests.cpp
+@@ -0,0 +1,86 @@
++#include "libs/steamControllerRumble.h"
++#include <cstdio>
++#include <cstdlib>
++#include <vector>
++
++using namespace Libs::Controller::SteamControllerRumble;
++static int checks = 0;
++static void Check(bool value, const char* text) {
++    ++checks;
++    if (!value) { std::fprintf(stderr, "SteamControllerRumbleTests: %s\n", text); std::exit(1); }
++}
++struct FakePort final : Port {
++    std::int16_t value = -3;
++    int reads = 0;
++    int fail_writes = 0;
++    bool fail_reads = false;
++    bool corrupt_next_write = false;
++    std::vector<std::int16_t> writes;
++    bool Read(std::int16_t& result) override { ++reads; result = value; return !fail_reads; }
++    bool Write(std::int16_t gain) override {
++        writes.push_back(gain);
++        if (fail_writes > 0) { --fail_writes; return false; }
++        value = static_cast<std::int16_t>(gain + (corrupt_next_write ? 1 : 0));
++        corrupt_next_write = false;
++        return true;
++    }
++};
++int main() {
++    Check(IsPuck(0x28de, 0x1304) && IsPuck(0x28de, 0x1305), "receiver identities");
++    Check(!IsPuck(0x28de, 0x1302) && !IsPuck(0x28de, 0x1303) && !IsPuck(0x28de, 0x11ff) && !IsPuck(0x045e, 0x1304), "other devices keep their existing output");
++    Check(GainForPercent(-3, 5) == -24, "5 percent uses the hardware minimum validated on the Puck");
++    Check(GainForPercent(-3, 20) == -17 && GainForPercent(-3, 50) == -9 && GainForPercent(-3, 70) == -6, "percentage to amplitude gain");
++    Check(GainForPercent(-3, 100) == -3 && GainForPercent(-3, 200) == -3, "never raise the user's original gain");
++    Check(GainForPercent(-24, 50) == -24, "respect a quiet user baseline");
++    for (int p = 2; p <= 100; ++p) Check(GainForPercent(-3, p) >= GainForPercent(-3, p - 1), "strength mapping is monotonic");
++    const auto request = ReadGainReport();
++    Check(request[0] == 1 && request[1] == 0x89 && request[2] == 3 && request[3] == 76, "stock firmware query is one setting triplet");
++    auto packet = WriteGainReport(-24);
++    Check(packet[1] == 0x87 && packet[2] == 3 && packet[3] == 76 && packet[4] == 0xe8 && packet[5] == 0xff, "signed runtime master gain encoding");
++    packet[1] = 0x89;
++    Check(ParseGain(std::span<const std::uint8_t>(packet.data(), 64)) == -24, "parse signed device readback");
++    packet[3] = 27;
++    Check(!ParseGain(packet), "do not accept another setting as master gain");
++    packet[2] = 63;
++    Check(!ParseGain(std::span<const std::uint8_t>(packet.data(), 64)), "reject truncated device reply");
++    {
++        FakePort port; GainLease lease;
++        Check(lease.Apply(port, 5) && lease.Ready() && port.value == -24, "apply and verify quiet gain");
++        Check(lease.Original() == -3 && lease.Changed(), "save the original user value");
++        const auto count = port.writes.size();
++        Check(lease.Apply(port, 5) && port.writes.size() == count, "do not send settings on every vibration frame");
++        Check(lease.Apply(port, 20) && port.value == -17 && lease.Original() == -3, "a new strength keeps the original baseline");
++        Check(lease.Restore(port) && port.value == -3 && !lease.Changed(), "restore and verify the original setting");
++    }
++    {
++        FakePort port; port.fail_reads = true; GainLease lease;
++        Check(lease.Apply(port, 100) && port.reads == 0 && port.writes.empty(), "full strength does not touch device settings");
++        Check(!lease.Apply(port, 0) && port.reads == 0 && port.writes.empty(), "off needs no feature access");
++        Check(!lease.Apply(port, 5) && !lease.Ready() && port.writes.empty(), "unreadable original mutes rumble without writing");
++    }
++    {
++        FakePort port; port.value = 7; GainLease lease;
++        Check(!lease.Apply(port, 5) && port.writes.empty(), "unknown gain range is not modified");
++    }
++    {
++        FakePort port; port.corrupt_next_write = true; GainLease lease;
++        Check(!lease.Apply(port, 5) && !lease.Ready(), "unverified write never enables vibration");
++        Check(port.value == -3 && !lease.Changed(), "failed verification rolls back the original value");
++    }
++    {
++        FakePort port; port.fail_writes = 1; GainLease lease;
++        Check(!lease.Apply(port, 5) && port.value == -3 && !lease.Ready(), "transport failure is muted and rolled back");
++    }
++    {
++        FakePort port; GainLease lease;
++        Check(lease.Apply(port, 5), "restore failure setup");
++        port.fail_writes = 1;
++        Check(!lease.Restore(port) && lease.Changed() && lease.Original() == -3, "failed restore retains the original for retry");
++        Check(lease.Restore(port) && port.value == -3 && !lease.Changed(), "restore retry uses the saved original, not our quiet value");
++    }
++    {
++        FakePort port; GainLease lease;
++        Check(lease.Apply(port, 5) && !lease.Apply(port, 0) && port.value == -3 && !lease.Ready(), "off restores a previously changed device");
++    }
++    std::printf("Steam Controller rumble: %d checks passed\n", checks);
 +}
