@@ -1,0 +1,389 @@
+From 0000000000000000000000000000000000000103 Mon Sep 17 00:00:00 2001
+From: AstroHybrid <noreply@localhost>
+Date: Wed, 2 Dec 2026 15:00:00 +0100
+Subject: [PATCH] perf(bindings): reuse interleaved read preparations in slot pairs
+
+Add opt-in two-way candidate selection with the same memo entry count.
+Keep every existing coherence, structure, tick and epoch acceptance check.
+Refresh replacement hints only after certified hits or normal-path records.
+
+---
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1032,6 +1032,11 @@
+ )
+ target_link_libraries(texture_set_cache_tests common fmt::fmt xxhash)
+ target_include_directories(texture_set_cache_tests PRIVATE ${inc_headers})
++
++add_executable(binding_pair_policy_tests EXCLUDE_FROM_ALL
++	"${KYTY_TESTS_DIR}/BindingPairPolicyTests.cpp"
++)
++target_include_directories(binding_pair_policy_tests PRIVATE "${KYTY_SOURCE_DIR}")
+ 
+ add_executable(read_range_serials_tests EXCLUDE_FROM_ALL
+ 	"${KYTY_TESTS_DIR}/ReadRangeSerialsTests.cpp"
+@@ -1247,6 +1252,7 @@
+ 	         COMMAND $<TARGET_FILE:shader_recompiler_compute_tests> --gpu-keep-only)
+ 	add_test(NAME memory_tracker COMMAND $<TARGET_FILE:memory_tracker_tests>)
+ 	add_test(NAME memory_tracker_read_ranges COMMAND $<TARGET_FILE:memory_tracker_tests> --read-range-signatures)
++	add_test(NAME binding_pair_policy COMMAND $<TARGET_FILE:binding_pair_policy_tests>)
+ 	add_test(NAME read_range_serials COMMAND $<TARGET_FILE:read_range_serials_tests>)
+ 	set_tests_properties(read_range_serials PROPERTIES TIMEOUT 30)
+ 	add_test(NAME page_manager COMMAND $<TARGET_FILE:page_manager_tests>)
+diff --git a/src/graphics/host_gpu/renderer/cache/bindingPairPolicy.h b/src/graphics/host_gpu/renderer/cache/bindingPairPolicy.h
+new file mode 100644
+--- /dev/null
++++ b/src/graphics/host_gpu/renderer/cache/bindingPairPolicy.h
+@@ -0,0 +1,49 @@
++#ifndef EMULATOR_SRC_GRAPHICS_HOST_GPU_RENDERER_CACHE_BINDINGPAIRPOLICY_H_
++#define EMULATOR_SRC_GRAPHICS_HOST_GPU_RENDERER_CACHE_BINDINGPAIRPOLICY_H_
++
++#include <cstddef>
++#include <cstdint>
++#include <span>
++
++namespace Libs::Graphics {
++
++// CPU-side candidate/replacement selection only, not a binding validity certificate.
++// The GPU thread owns the table and these hints. Native tables contain a power-of-two
++// number of slots >= 2; victims has exactly half that count, or is empty for legacy mode.
++// An adjacent pair shares capacity; each key keeps its original primary index.
++class BindingPairPolicy final {
++public:
++	template <typename Matches, typename Empty>
++	[[nodiscard]] static size_t Select(size_t primary, std::span<const uint8_t> victims,
++	                                   Matches&& matches, Empty&& empty) noexcept {
++		if (victims.empty()) {
++			return primary; // exact previous mapping; do not even read a second entry
++		}
++		if (matches(primary)) {
++			return primary;
++		}
++		const auto alternate = primary ^ size_t {1};
++		if (matches(alternate)) {
++			return alternate;
++		}
++		if (empty(primary)) {
++			return primary;
++		}
++		if (empty(alternate)) {
++			return alternate;
++		}
++		return (primary & ~size_t {1}) | (victims[primary >> 1u] & 1u);
++	}
++
++	// Only a fully certified hit or a completed normal-path record calls Touch. Failed
++	// signature, epoch and backing checks do not refresh a stale candidate's priority.
++	static void Touch(size_t index, std::span<uint8_t> victims) noexcept {
++		if (!victims.empty()) {
++			victims[index >> 1u] = static_cast<uint8_t>((index & 1u) ^ 1u);
++		}
++	}
++};
++
++} // namespace Libs::Graphics
++
++#endif // EMULATOR_SRC_GRAPHICS_HOST_GPU_RENDERER_CACHE_BINDINGPAIRPOLICY_H_
+diff --git a/src/graphics/host_gpu/renderer/cache/bufferCache.cpp b/src/graphics/host_gpu/renderer/cache/bufferCache.cpp
+--- a/src/graphics/host_gpu/renderer/cache/bufferCache.cpp
++++ b/src/graphics/host_gpu/renderer/cache/bufferCache.cpp
+@@ -694,6 +694,15 @@
+ bool ReadRangeSerialsEnabled() {
+ 	static const bool enabled = [] {
+ 		const auto* value = std::getenv("KYTY_READ_RANGE_SIGNATURES");
++		return value != nullptr && std::strcmp(value, "1") == 0;
++	}();
++	return enabled;
++}
++
++// Experimental CPU-side preparation reuse, fixed for the process. Existing guards stay intact.
++bool BindingPairReuseEnabled() {
++	static const bool enabled = [] {
++		const auto* value = std::getenv("KYTY_BINDING_PAIR_REUSE");
+ 		return value != nullptr && std::strcmp(value, "1") == 0;
+ 	}();
+ 	return enabled;
+@@ -1543,6 +1552,12 @@
+ 		m_binding_memo_shift  = large ? 49u : 53u;
+ 		m_binding_memo        = std::make_unique<BindingMemo[]>(large ? BindingMemoSlotsLarge
+ 		                                                              : BindingMemoSlots);
++		if (BindingPairReuseEnabled()) {
++			m_binding_pair_count = (large ? BindingMemoSlotsLarge : BindingMemoSlots) / 2;
++			m_binding_pair_victims = std::make_unique<uint8_t[]>(m_binding_pair_count);
++		}
++		std::printf("Binding pair reuse: %s (KYTY_BINDING_PAIR_REUSE; %zu LRU bytes)\n",
++		            m_binding_pair_count != 0 ? "on" : "off", m_binding_pair_count);
+ 		m_binding_memo_verify = BindingEpochMemoVerifyMode();
+ 		m_binding_memo_cross  = BindingMemoCrossEpochEnabled();
+ 	}
+@@ -3948,7 +3963,7 @@
+ namespace {
+ struct BindingMemoStats {
+ 	uint64_t calls = 0, no_region = 0, empty = 0, other_key = 0, signature = 0, guard = 0,
+-	         epoch = 0, stream_hits = 0, cached_hits = 0, slow_stream = 0;
++	         epoch = 0, stream_hits = 0, cached_hits = 0, slow_stream = 0, pair_hits = 0;
+ 	std::chrono::steady_clock::time_point last {};
+ };
+ bool BindingMemoStatsEnabled() {
+@@ -3979,12 +3994,13 @@
+ 	const double c = static_cast<double>(std::max<uint64_t>(1, st.calls)) / 100.0;
+ 	std::printf("BindingMemoStats 10s: calls %llu hits stream %.1f%% cached %.1f%% | misses: no-region "
+ 	            "%.1f%% empty %.1f%% other-key %.1f%% signature %.1f%% guard %.1f%% epoch %.1f%% | slow "
+-	            "path stream result %.1f%%\n",
++	            "path stream result %.1f%% | pair alternate hits %.1f%%\n",
+ 	            static_cast<unsigned long long>(st.calls), static_cast<double>(st.stream_hits) / c,
+ 	            static_cast<double>(st.cached_hits) / c, static_cast<double>(st.no_region) / c,
+ 	            static_cast<double>(st.empty) / c, static_cast<double>(st.other_key) / c,
+ 	            static_cast<double>(st.signature) / c, static_cast<double>(st.guard) / c,
+-	            static_cast<double>(st.epoch) / c, static_cast<double>(st.slow_stream) / c);
++	            static_cast<double>(st.epoch) / c, static_cast<double>(st.slow_stream) / c,
++	            static_cast<double>(st.pair_hits) / c);
+ 	std::fflush(stdout);
+ 	st      = {};
+ 	st.last = now;
+@@ -4142,6 +4158,14 @@
+ 		}
+ 		if (memo.epoch == epoch) {
+ 			m_last_read_hit = true;
++			// Only a certified hit refreshes the replacement hint. Key matches with stale
++			// signatures/guards/epochs still use and re-record the complete normal path.
++			if (!hot_key) {
++				TouchBindingMemo(memo);
++				if (stats != nullptr && &memo != &m_binding_memo[BindingMemoPrimary(vaddr, size)]) {
++					stats->pair_hits++;
++				}
++			}
+ 			if (m_binding_hot_enabled) {
+ 				if (hot_key) {
+ 					m_binding_memo_totals.hot_hits++;
+@@ -4263,7 +4287,7 @@
+ 	entry.buffer    = &buffer;
+ 	entry.touched   = m_gc_tick;
+ 	entry.kind      = BindingMemoKind::Cached;
+-	BindingMemoSlot(vaddr, size) = entry;
++	StoreBindingMemo(vaddr, size, entry);
+ 	if (m_binding_hot_enabled) {
+ 		BindingHotMemoSlot(vaddr, size) = entry;
+ 	}
+@@ -4314,7 +4338,7 @@
+ 		entry.touched   = m_gc_tick;
+ 		entry.kind      = BindingMemoKind::Cached;
+ 	}
+-	BindingMemoSlot(vaddr, size) = entry;
++	StoreBindingMemo(vaddr, size, entry);
+ 	if (m_binding_hot_enabled) {
+ 		BindingHotMemoSlot(vaddr, size) = entry;
+ 	}
+diff --git a/src/graphics/host_gpu/renderer/cache/bufferCache.h b/src/graphics/host_gpu/renderer/cache/bufferCache.h
+--- a/src/graphics/host_gpu/renderer/cache/bufferCache.h
++++ b/src/graphics/host_gpu/renderer/cache/bufferCache.h
+@@ -7,6 +7,7 @@
+ #include "common/slotVector.h"
+ #include "graphics/host_gpu/eagerReadbackPages.h"
+ #include "graphics/host_gpu/memoryTracker.h"
++#include "graphics/host_gpu/renderer/cache/bindingPairPolicy.h"
+ #include "graphics/host_gpu/rangeSet.h"
+ #include "graphics/host_gpu/renderer/cache/faultManager.h"
+ #include "graphics/host_gpu/renderer/cache/multiLevelPageTable.h"
+@@ -527,9 +528,29 @@
+ 	static uint64_t BindingMemoHash(uint64_t vaddr, uint64_t size) noexcept {
+ 		return (vaddr >> 4u) * 0x9e3779b97f4a7c15ull ^ size * 0xc2b2ae3d27d4eb4full;
+ 	}
++	[[nodiscard]] size_t BindingMemoPrimary(uint64_t vaddr, uint64_t size) const noexcept {
++		return static_cast<size_t>(BindingMemoHash(vaddr, size) >> m_binding_memo_shift);
++	}
++	void TouchBindingMemo(const BindingMemo& entry) noexcept {
++		if (m_binding_pair_count != 0) {
++			BindingPairPolicy::Touch(static_cast<size_t>(&entry - m_binding_memo.get()),
++			                         {m_binding_pair_victims.get(), m_binding_pair_count});
++		}
++	}
++	void StoreBindingMemo(uint64_t vaddr, uint64_t size, const BindingMemo& value) noexcept {
++		auto& entry = BindingMemoSlot(vaddr, size);
++		entry = value;
++		TouchBindingMemo(entry);
++	}
+ 	[[nodiscard]] BindingMemo& BindingMemoSlot(uint64_t vaddr, uint64_t size) noexcept {
+-		const auto hash = BindingMemoHash(vaddr, size);
+-		return m_binding_memo[static_cast<size_t>(hash >> m_binding_memo_shift)];
++		const auto primary = BindingMemoPrimary(vaddr, size);
++		const auto slot = BindingPairPolicy::Select(
++		    primary, {m_binding_pair_victims.get(), m_binding_pair_count},
++		    [&](size_t i) {
++			    const auto& entry = m_binding_memo[i];
++			    return entry.kind != BindingMemoKind::Empty && entry.vaddr == vaddr && entry.size == size;
++		    }, [&](size_t i) { return m_binding_memo[i].kind == BindingMemoKind::Empty; });
++		return m_binding_memo[slot];
+ 	}
+ 	// KYTY_CP_BINDING_HOT_MEMO (default off, live): a 4 KiB front tier for recent binding memos.
+ 	// Copies carry exactly the main memo's certificates. Its hash prefix is shorter than either
+@@ -808,6 +829,9 @@
+ 	// KYTY_BINDING_EPOCH_MEMO (nullptr when disabled; GPU thread) and its outcomes (tests read them).
+ 	std::unique_ptr<BindingMemo[]>                    m_binding_memo;
+ 	uint32_t                                          m_binding_memo_shift = 53; // 64 - log2(slots)
++	// Opt-in pair selection: same entry count and certificates, one LRU byte per pair.
++	std::unique_ptr<uint8_t[]>                        m_binding_pair_victims;
++	size_t                                             m_binding_pair_count = 0;
+ 	int                                               m_binding_memo_verify = 0;
+ 	bool                                              m_binding_memo_cross  = false;
+ 	struct BindingMemoTotals {
+diff --git a/tests/BindingPairPolicyTests.cpp b/tests/BindingPairPolicyTests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/BindingPairPolicyTests.cpp
+@@ -0,0 +1,151 @@
++#include "graphics/host_gpu/renderer/cache/bindingPairPolicy.h"
++
++#include <array>
++#include <cstdio>
++#include <cstdlib>
++#include <random>
++#include <vector>
++
++using Libs::Graphics::BindingPairPolicy;
++
++static void Check(bool value, const char* text) {
++	if (!value) {
++		std::fprintf(stderr, "BindingPairPolicyTests: %s\n", text);
++		std::abort();
++	}
++}
++
++struct Key {
++	uint64_t address = 0;
++	uint64_t size = 0;
++	bool operator==(const Key&) const = default;
++};
++struct Entry {
++	Key key {};
++	uint64_t payload = 0;
++	bool valid = false;
++};
++struct Table {
++	std::array<Entry, 8> entries {};
++	std::array<uint8_t, 4> victims {};
++	bool paired = true;
++	size_t Select(size_t primary, Key key) {
++		return BindingPairPolicy::Select(primary,
++		    paired ? std::span<const uint8_t>(victims) : std::span<const uint8_t>(),
++		    [&](size_t i) { return entries[i].valid && entries[i].key == key; },
++		    [&](size_t i) { return !entries[i].valid; });
++	}
++	void Touch(size_t i) {
++		BindingPairPolicy::Touch(i, paired ? std::span<uint8_t>(victims) : std::span<uint8_t>());
++	}
++	void Record(size_t primary, Key key, uint64_t payload) {
++		const auto i = Select(primary, key);
++		entries[i] = {key, payload, true};
++		Touch(i);
++	}
++};
++
++static void TestDisabledExactMapping() {
++	Table table;
++	table.paired = false;
++	const Key a {0x1000, 64}, b {0x2000, 64};
++	table.Record(3, a, 11);
++	table.Record(3, b, 22);
++	Check(table.Select(3, a) == 3 && table.entries[3].key == b,
++	      "disabled mode must retain old direct-slot eviction");
++	int probes = 0;
++	Check(BindingPairPolicy::Select(7, {}, [&](size_t) { ++probes; return false; },
++	                               [&](size_t) { ++probes; return false; }) == 7 && probes == 0,
++	      "legacy mode probed candidate entries");
++}
++
++static void TestAlternatingCollisionsAndPayloads() {
++	Table table;
++	const Key a {0x1000, 64}, b {0x2000, 64};
++	table.Record(2, a, 0xaaa);
++	table.Record(2, b, 0xbbb);
++	for (unsigned call = 0; call < 1000; ++call) {
++		const bool first = (call & 1u) == 0;
++		const auto key = first ? a : b;
++		const auto i = table.Select(2, key);
++		Check(table.entries[i].key == key && table.entries[i].payload == (first ? 0xaaa : 0xbbb),
++		      "interleaved collision lost its exact key or payload");
++		table.Touch(i);
++	}
++}
++
++static void TestEitherPrimaryAndRangeKey() {
++	Table table;
++	const Key a {0x1000, 64}, b {0x1000, 128};
++	table.Record(5, a, 11);
++	table.Record(5, b, 22);
++	Check(table.Select(5, a) == 5 && table.Select(5, b) == 4,
++	      "odd primary or same-address/different-size key failed");
++	table.Record(5, a, 33);
++	Check(table.entries[5].payload == 33 && table.entries[4].payload == 22,
++	      "recording an existing key overwrote another member");
++}
++
++static void TestInvalidPrimaryStillFindsAlternate() {
++	Table table;
++	const Key a {0x1000, 64}, b {0x2000, 64};
++	table.Record(0, a, 11);
++	table.Record(0, b, 22);
++	table.entries[0].valid = false;
++	Check(table.Select(0, b) == 1, "empty primary hid the matching alternate");
++	const Key c {0x3000, 64};
++	Check(table.Select(0, c) == 0, "an empty member was not preferred over eviction");
++}
++
++static void TestReplacementAndNoTouchOnProbe() {
++	Table table;
++	const Key a {0x1000, 64}, b {0x2000, 64}, c {0x3000, 64};
++	table.Record(6, a, 11);
++	table.Record(6, b, 22);
++	const auto before = table.victims;
++	Check(table.Select(6, a) == 6 && table.victims == before,
++	      "candidate selection changed LRU before certificate validation");
++	table.Touch(6);
++	table.Record(7, c, 33);
++	Check(table.entries[6].key == a && table.entries[7].key == c,
++	      "replacement evicted the most recently certified member");
++	Check(table.entries[0].valid == false && table.victims[0] == 0,
++	      "replacement crossed pair boundaries");
++}
++
++static void TestModelAcrossPairs() {
++	Table table;
++	std::array<std::vector<Key>, 4> model;
++	std::mt19937 random(0x30800003);
++	for (uint64_t call = 1; call <= 20000; ++call) {
++		const size_t pair = random() % model.size();
++		const Key key {1 + random() % 9, 64 + (random() % 2) * 64};
++		const size_t primary = pair * 2 + (key.address & 1u);
++		const auto i = table.Select(primary, key);
++		const bool found = table.entries[i].valid && table.entries[i].key == key;
++		auto& history = model[pair];
++		size_t position = 0;
++		while (position < history.size() && !(history[position] == key)) { ++position; }
++		Check(found == (position < history.size()), "pair cache disagrees with independent LRU model");
++		if (found) { history.erase(history.begin() + static_cast<std::ptrdiff_t>(position)); }
++		else if (history.size() == 2) { history.erase(history.begin()); }
++		history.push_back(key);
++		table.Record(primary, key, call);
++		for (const auto& wanted: history) {
++			const size_t natural = pair * 2 + (wanted.address & 1u);
++			const auto slot = table.Select(natural, wanted);
++			Check(table.entries[slot].valid && table.entries[slot].key == wanted,
++			      "resident model key was evicted early");
++		}
++	}
++}
++
++int main() {
++	TestDisabledExactMapping();
++	TestAlternatingCollisionsAndPayloads();
++	TestEitherPrimaryAndRangeKey();
++	TestInvalidPrimaryStillFindsAlternate();
++	TestReplacementAndNoTouchOnProbe();
++	TestModelAcrossPairs();
++	std::puts("BindingPairPolicyTests: six cases passed (including 20000 independent-model operations)");
++}
+-- 
+2.55.0.windows.5
