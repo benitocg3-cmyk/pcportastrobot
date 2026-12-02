@@ -8,6 +8,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using AstroHybrid.App.Services;
 
 namespace AstroHybrid.App.Avalonia.Services;
 
@@ -268,11 +269,11 @@ public sealed class Backend
             arguments.Add("ASTROHYBRID_FSR");
             arguments.Add(fsr);
         }
-        if (settings.PadMotion)
+        foreach (var setting in ControllerProfiles.RuntimeEnvironment(settings.ControllerPref, settings.PadMotion))
         {
             arguments.Add("--env");
-            arguments.Add("ASTROHYBRID_PAD_MOTION");
-            arguments.Add("1");
+            arguments.Add(setting.Key);
+            arguments.Add(setting.Value);
         }
         if (!string.IsNullOrWhiteSpace(settings.OverlayMode))
         {
@@ -308,12 +309,6 @@ public sealed class Backend
             arguments.Add("--env");
             arguments.Add("ASTROHYBRID_LOW_LATENCY");
             arguments.Add("1");
-        }
-        if (!string.IsNullOrWhiteSpace(settings.ControllerPref) && settings.ControllerPref != "auto")
-        {
-            arguments.Add("--env");
-            arguments.Add("ASTROHYBRID_PAD_PREFER");
-            arguments.Add(settings.ControllerPref);
         }
         if (settings.RumblePercent != 100)
         {
@@ -488,12 +483,12 @@ public sealed class Backend
                 }
 
                 var label = name.Replace("N: Name=", "").Trim('"');
-                var family = PadFamily(label);
+                var family = PadFamily(label, block);
                 result.Add(new GamePadInfo(
                     label,
                     family,
                     family != "Generic",
-                    family is "PlayStation" or "Switch Pro",
+                    family is "PlayStation" or "Switch Pro" or "Steam Controller",
                     family == "PlayStation"));
             }
         }
@@ -508,8 +503,13 @@ public sealed class Backend
             .ToList();
     }
 
-    private static string PadFamily(string name)
+    private static string PadFamily(string name, string identity = "")
     {
+        if (ControllerProfiles.IsSteamController(name, identity))
+        {
+            return "Steam Controller";
+        }
+
         if (name.Contains("DualSense", StringComparison.OrdinalIgnoreCase) ||
             name.Contains("DualShock", StringComparison.OrdinalIgnoreCase) ||
             name.Contains("PlayStation", StringComparison.OrdinalIgnoreCase))

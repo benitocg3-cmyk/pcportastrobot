@@ -1,0 +1,513 @@
+From 0000000000000000000000000000000000000098 Mon Sep 17 00:00:00 2001
+From: AstroHybrid <noreply@localhost>
+Date: Wed, 2 Dec 2026 18:00:00 +0100
+Subject: [PATCH] feat(controller): Steam Controller 2026 native profile
+
+Recognize the Triton USB/BLE and receiver identities as the Steam family.
+ASTROHYBRID_PAD_PREFER=steam prefers that physical pad; Steam Input virtual
+Xbox devices keep the ordinary Xbox mapping and fallback routing.
+
+Enable SDL's Steam HID driver before enumeration, respecting environment
+hint overrides. Relay the two physical touchpads into independent contacts
+on the left and right halves of the PS5 surface. Add default paddle aliases
+and combine held aliases from SDL's physical snapshot without cached holds.
+Explicit Pad: maps and Pad=Disabled retain priority.
+
+The existing motion relay and scaled rumble path provide gyro/accelerometer
+and vibration. No DualSense trigger, speaker or HD haptic effects are claimed.
+Add a focused CTest target for device IDs, touch contacts and alias releases.
+---
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 327d8e2..ef9b0c8 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -2448,7 +2448,14 @@ if(BUILD_TESTING)
+ 	set_tests_properties(${kyty_test_names} PROPERTIES FAIL_REGULAR_EXPRESSION
+ 		"Tests: failed: ;Tests: [^\n]* failed at ;Tests: [^\n]* failed: ;FAILED: ;test failed: ;SaveDataMemoryTests:[0-9]+: ")
+ 
++	add_executable(steam_controller_profile_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/steamControllerProfileTests.cpp")
++	target_include_directories(steam_controller_profile_tests PRIVATE "${KYTY_SOURCE_DIR}")
++	add_test(NAME steam_controller_profile COMMAND $<TARGET_FILE:steam_controller_profile_tests>)
++	add_test(NAME host_input_steam_profile COMMAND $<TARGET_FILE:host_input_tests> --steam-profile)
++	add_test(NAME host_input_steam_custom COMMAND $<TARGET_FILE:host_input_tests> --steam-custom)
++
+ 	add_custom_target(kyty_tests DEPENDS
++		steam_controller_profile_tests
+ 		hang_watchdog_tests
+ 		ime_dialog_tests
+ 		shader_cfg_tests
+diff --git a/src/graphics/presentation/window/hostInput.cpp b/src/graphics/presentation/window/hostInput.cpp
+index 0c41c0d..38952f6 100644
+--- a/src/graphics/presentation/window/hostInput.cpp
++++ b/src/graphics/presentation/window/hostInput.cpp
+@@ -8,6 +8,7 @@
+ #include "common/hostInputTrace.h"
+ #include "common/logging/log.h"
+ #include "libs/controller.h"
++#include "libs/steamControllerProfile.h"
+ 
+ #include <algorithm>
+ #include <array>
+@@ -105,6 +106,7 @@ constexpr std::array PAD_SOURCES = {
+     PadSource {"RightPaddle2", SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2},
+     PadSource {"LeftPaddle2", SDL_GAMEPAD_BUTTON_LEFT_PADDLE2},
+     PadSource {"Touchpad", SDL_GAMEPAD_BUTTON_TOUCHPAD},
++    PadSource {"Misc2", SDL_GAMEPAD_BUTTON_MISC2},
+     PadSource {"LeftTrigger", -1},
+     PadSource {"RightTrigger", -1},
+ };
+@@ -276,6 +278,7 @@ public:
+ 		}
+ 	}
+ 	[[nodiscard]] bool  Custom() const { return m_custom; }
++	[[nodiscard]] bool  CustomPad() const { return m_custom_pad; }
+ 	[[nodiscard]] float MouseSensitivity() const { return m_mouse_sensitivity; }
+ 
+ 	[[nodiscard]] std::size_t PadControl(std::size_t source) const {
+@@ -365,6 +368,17 @@ const InputMap& GetInputMap() {
+ 	return map;
+ }
+ 
++int SteamProfileButton(int button) {
++	switch (button) {
++		case SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1: return SDL_GAMEPAD_BUTTON_SOUTH; // R4: Cross
++		case SDL_GAMEPAD_BUTTON_LEFT_PADDLE1: return SDL_GAMEPAD_BUTTON_WEST;   // L4: Square
++		case SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2: return SDL_GAMEPAD_BUTTON_EAST; // R5: Circle
++		case SDL_GAMEPAD_BUTTON_LEFT_PADDLE2: return SDL_GAMEPAD_BUTTON_BACK;  // L5: tilt fallback
++		case SDL_GAMEPAD_BUTTON_MISC2: return SDL_GAMEPAD_BUTTON_TOUCHPAD;    // left pad click
++		default: return button;
++	}
++}
++
+ void SetButton(uint32_t button, bool down) {
+ 	if (button == Controller::PAD_BUTTON_L2) {
+ 		Controller::SetAxis(Controller::HOST_INPUT_CONTROLLER_ID, Controller::Axis::TriggerLeft,
+@@ -743,8 +757,21 @@ int PollGamepadTouchPad(uint64_t now_ms) {
+ } // namespace
+ 
+ void HostInputPadButton(int id, int button, bool down) {
+-	const auto  source = InputMap::SourceFromButton(button);
+ 	const auto& map    = GetInputMap();
++	// Respect an explicit Pad: map (including Pad=Disabled), and leave Steam Input's
++	// virtual Xbox pad alone: its extra inputs are configured by the Steam layout.
++	if (!map.CustomPad()) {
++		if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(id));
++		    pad != nullptr &&
++		    SteamControllerProfile::IsController(SDL_GetGamepadVendor(pad), SDL_GetGamepadProduct(pad))) {
++			down = SteamControllerProfile::AliasDown(button, down, SDL_GAMEPAD_BUTTON_COUNT,
++			    SteamProfileButton, [pad](int source) {
++				    return SDL_GetGamepadButton(pad, static_cast<SDL_GamepadButton>(source));
++			    });
++			button = SteamProfileButton(button);
++		}
++	}
++	const auto source = InputMap::SourceFromButton(button);
+ 	ApplyPadControl(id, map.PadControl(source), source, down);
+ }
+ 
+diff --git a/src/graphics/presentation/window/window.cpp b/src/graphics/presentation/window/window.cpp
+index b035cf7..39ab39c 100644
+--- a/src/graphics/presentation/window/window.cpp
++++ b/src/graphics/presentation/window/window.cpp
+@@ -22,6 +22,7 @@
+ #include "graphics/presentation/window/windowInternal.h"
+ #include "kytyGitVersion.h"
+ #include "libs/controller.h"
++#include "libs/steamControllerProfile.h"
+ #include "loader/systemContent.h"
+ 
+ #include <SDL3/SDL.h>
+@@ -755,7 +756,16 @@ void WindowContext::ProcessEvent(double time_s) {
+ 		case SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN:
+ 		case SDL_EVENT_GAMEPAD_TOUCHPAD_MOTION:
+ 		case SDL_EVENT_GAMEPAD_TOUCHPAD_UP:
+-			if (event->gtouchpad.touchpad == 0) {
++			if (auto* pad = SDL_GetGamepadFromID(event->gtouchpad.which);
++			    pad != nullptr &&
++			    SteamControllerProfile::IsController(SDL_GetGamepadVendor(pad), SDL_GetGamepadProduct(pad))) {
++				const auto contact = SteamControllerProfile::MapTouch(event->gtouchpad.touchpad,
++				    event->gtouchpad.finger, event->gtouchpad.x, event->gtouchpad.y);
++				if (contact.finger >= 0) {
++					Controller::SetTouchPad(event->gtouchpad.which, contact.finger,
++					    event->gtouchpad.type != SDL_EVENT_GAMEPAD_TOUCHPAD_UP, contact.x, contact.y);
++				}
++			} else if (event->gtouchpad.touchpad == 0) {
+ 				Controller::SetTouchPad(event->gtouchpad.which, event->gtouchpad.finger,
+ 				                        event->gtouchpad.type != SDL_EVENT_GAMEPAD_TOUCHPAD_UP,
+ 				                        event->gtouchpad.x, event->gtouchpad.y);
+@@ -860,6 +870,9 @@ static void WindowCreate(WindowContext& context) {
+ 		SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11,wayland");
+ 	}
+ #endif
++	// Enable SDL's Steam HID driver before enumeration. Environment hints still win,
++	// so SDL_JOYSTICK_HIDAPI_STEAM=0 remains an explicit opt-out.
++	SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_STEAM, "1");
+ 	if (!SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
+ 		EXIT("%s\n", SDL_GetError());
+ 	}
+diff --git a/src/libs/controller.cpp b/src/libs/controller.cpp
+index b77ecfb..192ca73 100644
+--- a/src/libs/controller.cpp
++++ b/src/libs/controller.cpp
+@@ -14,6 +14,7 @@
+ #include "libs/gyroBias.h"
+ #include "libs/libs.h"
+ #include "libs/padData.h"
++#include "libs/steamControllerProfile.h"
+ 
+ #include <algorithm>
+ #include <array>
+@@ -1328,12 +1329,17 @@ static void RefreshPlayers() {
+ 
+ // ASTROHYBRID_PAD_PREFER (default unset: the first pad connected stays player 1, the only player
+ // the relay sends to the game): which pad plays. "auto": the pad last connected or pressed takes
+-// player 1; "ps", "xbox", "switch" or "generic": a pad of that family takes player 1 whenever one is
++// player 1; "ps", "xbox", "switch", "generic" or "steam": a pad of that family takes player 1 whenever one is
+ // connected, any other pad only while none is. Pads connected are logged to stderr, and a pad that
+ // is not a DualSense gives a short buzz when it takes player 1.
+-enum class PadFamily { PlayStation, Xbox, Switch, Generic };
++enum class PadFamily { PlayStation, Xbox, Switch, Generic, Steam };
+ 
+ static PadFamily FamilyOf(int id) {
++	if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(id));
++	    pad != nullptr &&
++	    SteamControllerProfile::IsController(SDL_GetGamepadVendor(pad), SDL_GetGamepadProduct(pad))) {
++		return PadFamily::Steam;
++	}
+ 	switch (SDL_GetGamepadTypeForID(static_cast<SDL_JoystickID>(id))) {
+ 		case SDL_GAMEPAD_TYPE_PS3:
+ 		case SDL_GAMEPAD_TYPE_PS4:
+@@ -1368,6 +1374,9 @@ static int PadPreference() {
+ 		if (v == "generic") {
+ 			return 1 + static_cast<int>(PadFamily::Generic);
+ 		}
++		if (v == "steam") {
++			return 1 + static_cast<int>(PadFamily::Steam);
++		}
+ 		return 0;
+ 	}();
+ 	return mode;
+@@ -1378,6 +1387,7 @@ static const char* FamilyName(PadFamily family) {
+ 		case PadFamily::PlayStation: return "PlayStation";
+ 		case PadFamily::Xbox: return "Xbox";
+ 		case PadFamily::Switch: return "Switch";
++		case PadFamily::Steam: return "Steam Controller (2026)";
+ 		default: return "generic";
+ 	}
+ }
+diff --git a/src/libs/steamControllerProfile.h b/src/libs/steamControllerProfile.h
+new file mode 100644
+index 0000000..8e41a9f
+--- /dev/null
++++ b/src/libs/steamControllerProfile.h
+@@ -0,0 +1,51 @@
++#pragma once
++
++#include <algorithm>
++#include <cstdint>
++
++namespace Libs::SteamControllerProfile {
++
++// Triton USB/BLE and its two receiver IDs in the pinned SDL controller_list.h.
++// Do not treat Steam's virtual Xbox pad or a Steam Deck as a native Triton.
++constexpr bool IsController(uint16_t vendor, uint16_t product) {
++	return vendor == 0x28de && product >= 0x1302 && product <= 0x1305;
++}
++
++struct TouchContact {
++	int   finger;
++	float x;
++	float y;
++};
++
++// SDL exposes one finger on each Steam touchpad. Give them separate PS5 contact IDs
++// and join the two surfaces horizontally, so lifting one cannot release the other.
++inline TouchContact MapTouch(int touchpad, int finger, float x, float y) {
++	if (touchpad < 0 || touchpad > 1 || finger != 0) {
++		return {-1, 0.0f, 0.0f};
++	}
++	return {touchpad, (static_cast<float>(touchpad) + std::clamp(x, 0.0f, 1.0f)) * 0.5f,
++	        std::clamp(y, 0.0f, 1.0f)};
++}
++
++// Releasing A must not cancel a held R4; the two pad clicks behave the same way.
++// Use the physical snapshot for the other aliases. No cached holds survive a
++// disconnect, input reset or a player change. Always preserve the event's own
++// down edge, including a quick tap whose up event is already queued by SDL.
++template <typename Map, typename Held>
++bool AliasDown(int source, bool down, int count, const Map& map, const Held& held) {
++	if (source < 0 || source >= count) {
++		return false;
++	}
++	if (down) {
++		return true;
++	}
++	const int target = map(source);
++	for (int other = 0; other < count; ++other) {
++		if (other != source && map(other) == target && held(other)) {
++			return true;
++		}
++	}
++	return false;
++}
++
++} // namespace Libs::SteamControllerProfile
+diff --git a/tests/ControllerSettingsTests.cpp b/tests/ControllerSettingsTests.cpp
+index 773551c..9d522a1 100644
+--- a/tests/ControllerSettingsTests.cpp
++++ b/tests/ControllerSettingsTests.cpp
+@@ -40,6 +40,20 @@ SDL_Gamepad* GetGamepadFromID(SDL_JoystickID id) {
+ SDL_GamepadType GetGamepadType(SDL_Gamepad*) {
+ 	return SDL_GAMEPAD_TYPE_PS5;
+ }
++SDL_PropertiesID GetGamepadProperties(SDL_Gamepad* pad) {
++	if (pad == nullptr) {
++		return 0;
++	}
++	// The production RGB guard queries SDL capabilities, including when a pad changes slots.
++	// These fake DualSense handles must expose their lightbar as well as their output methods.
++	static const SDL_PropertiesID properties = [] {
++		const auto result = SDL_CreateProperties();
++		Check(result != 0 && SDL_SetBooleanProperty(result, SDL_PROP_GAMEPAD_CAP_RGB_LED_BOOLEAN, true),
++		      "could not create the fake DualSense RGB capability");
++		return result;
++	}();
++	return properties;
++}
+ bool RumbleGamepad(SDL_Gamepad* pad, Uint16 large, Uint16 small, Uint32 duration) {
+ 	rumble.push_back({large, small, duration});
+ 	pad_rumble[reinterpret_cast<uintptr_t>(pad)] = rumble.back();
+@@ -71,6 +85,7 @@ void Delay(Uint32) {}
+ #define SDL_GetTicks                Fake::GetTicks
+ #define SDL_GetGamepadFromID        Fake::GetGamepadFromID
+ #define SDL_GetGamepadType          Fake::GetGamepadType
++#define SDL_GetGamepadProperties    Fake::GetGamepadProperties
+ #define SDL_RumbleGamepad           Fake::RumbleGamepad
+ #define SDL_SendGamepadEffect       Fake::SendGamepadEffect
+ #define SDL_SetGamepadLED           Fake::SetGamepadLED
+@@ -82,6 +97,7 @@ void Delay(Uint32) {}
+ #undef SDL_GetTicks
+ #undef SDL_GetGamepadFromID
+ #undef SDL_GetGamepadType
++#undef SDL_GetGamepadProperties
+ #undef SDL_RumbleGamepad
+ #undef SDL_SendGamepadEffect
+ #undef SDL_SetGamepadLED
+diff --git a/tests/HostInputTests.cpp b/tests/HostInputTests.cpp
+index 44b3c7b..bec8059 100644
+--- a/tests/HostInputTests.cpp
++++ b/tests/HostInputTests.cpp
+@@ -16,6 +16,8 @@ std::array<Sint16, 2> physical_stick {};
+ std::array<int, 2>    guest_stick {128, 128};
+ uint32_t             guest_buttons = 0;
+ bool                 guest_touch   = false;
++bool                 guest_tilt    = false;
++std::array<std::array<bool, SDL_GAMEPAD_BUTTON_COUNT>, 3> physical_buttons {};
+ } // namespace
+ 
+ namespace Fake {
+@@ -26,6 +28,15 @@ SDL_Gamepad* GetGamepadFromID(SDL_JoystickID id) {
+ Sint16 GetGamepadAxis(SDL_Gamepad*, SDL_GamepadAxis axis) {
+ 	return physical_stick[axis == SDL_GAMEPAD_AXIS_LEFTY ? 1 : 0];
+ }
++Uint16 GetGamepadVendor(SDL_Gamepad* pad) {
++	return reinterpret_cast<uintptr_t>(pad) == 1 ? 0x28de : 0x045e;
++}
++Uint16 GetGamepadProduct(SDL_Gamepad* pad) {
++	return reinterpret_cast<uintptr_t>(pad) == 1 ? 0x1302 : 0x028e;
++}
++bool GetGamepadButton(SDL_Gamepad* pad, SDL_GamepadButton button) {
++	return physical_buttons[reinterpret_cast<uintptr_t>(pad)][button];
++}
+ Uint64 GetTicks() {
+ 	return 1000;
+ }
+@@ -43,6 +54,9 @@ SDL_MouseButtonFlags GetMouseState(float* x, float* y) {
+ 
+ #define SDL_GetGamepadFromID Fake::GetGamepadFromID
+ #define SDL_GetGamepadAxis   Fake::GetGamepadAxis
++#define SDL_GetGamepadVendor Fake::GetGamepadVendor
++#define SDL_GetGamepadProduct Fake::GetGamepadProduct
++#define SDL_GetGamepadButton Fake::GetGamepadButton
+ #define SDL_GetTicks         Fake::GetTicks
+ #define SDL_HideCursor       Fake::HideCursor
+ #define SDL_ShowCursor       Fake::ShowCursor
+@@ -50,6 +64,9 @@ SDL_MouseButtonFlags GetMouseState(float* x, float* y) {
+ #include "graphics/presentation/window/hostInput.cpp"
+ #undef SDL_GetGamepadFromID
+ #undef SDL_GetGamepadAxis
++#undef SDL_GetGamepadVendor
++#undef SDL_GetGamepadProduct
++#undef SDL_GetGamepadButton
+ #undef SDL_GetTicks
+ #undef SDL_HideCursor
+ #undef SDL_ShowCursor
+@@ -73,6 +90,11 @@ void SetTouchPad(int id, int finger, bool down, float, float) {
+ }
+ void SetRightStick(int, int, int) {}
+ void ToggleGyroEmulation(int) {}
++void SetGyroEmulation(int id, bool enabled) {
++	if (id == 1) {
++		guest_tilt = enabled;
++	}
++}
+ void CycleSetting(Setting) {}
+ } // namespace Libs::Controller
+ 
+@@ -86,6 +108,8 @@ struct Inputs {
+ 		guest_stick    = {128, 128};
+ 		guest_buttons  = 0;
+ 		guest_touch    = false;
++		guest_tilt     = false;
++		physical_buttons = {};
+ 		HostInputInit(nullptr);
+ 	}
+ 	~Inputs() { HostInputShutdown(); }
+@@ -188,11 +212,77 @@ void TestDisabledMappingTabs() {
+ 	          mapped.PadControl(south) == ControlFromName("Circle"),
+ 	      "explicit mappings no longer override defaults");
+ }
++void PadButton(SDL_GamepadButton button, bool down) {
++	physical_buttons[1][button] = down;
++	HostInputPadButton(1, button, down);
++}
++
++void TestSteamProfileButtons() {
++	Inputs inputs;
++	PadButton(SDL_GAMEPAD_BUTTON_SOUTH, true);
++	Check(guest_buttons == PAD_BUTTON_CROSS, "Steam A did not press Cross");
++	PadButton(SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1, true);
++	PadButton(SDL_GAMEPAD_BUTTON_SOUTH, false);
++	Check(guest_buttons == PAD_BUTTON_CROSS, "releasing A cancelled held R4");
++	PadButton(SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1, false);
++	Check(guest_buttons == 0, "last Cross alias did not release");
++	PadButton(SDL_GAMEPAD_BUTTON_LEFT_PADDLE1, true);
++	Check(guest_buttons == PAD_BUTTON_SQUARE, "Steam L4 did not press Square");
++	PadButton(SDL_GAMEPAD_BUTTON_LEFT_PADDLE1, false);
++	PadButton(SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2, true);
++	Check(guest_buttons == PAD_BUTTON_CIRCLE, "Steam R5 did not press Circle");
++	PadButton(SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2, false);
++	PadButton(SDL_GAMEPAD_BUTTON_MISC2, true);
++	Check(guest_buttons == PAD_BUTTON_TOUCH_PAD, "left Steam touchpad click was ignored");
++	PadButton(SDL_GAMEPAD_BUTTON_TOUCHPAD, true);
++	PadButton(SDL_GAMEPAD_BUTTON_MISC2, false);
++	Check(guest_buttons == PAD_BUTTON_TOUCH_PAD, "releasing one touchpad cancelled the other click");
++	PadButton(SDL_GAMEPAD_BUTTON_TOUCHPAD, false);
++	Check(guest_buttons == 0, "last touchpad click did not release");
++	PadButton(SDL_GAMEPAD_BUTTON_LEFT_PADDLE2, true);
++	Check(guest_tilt, "Steam L5 did not enable the tilt fallback");
++	PadButton(SDL_GAMEPAD_BUTTON_BACK, true);
++	PadButton(SDL_GAMEPAD_BUTTON_LEFT_PADDLE2, false);
++	Check(guest_tilt, "releasing L5 cancelled held View tilt");
++	PadButton(SDL_GAMEPAD_BUTTON_BACK, false);
++	Check(!guest_tilt, "releasing the last tilt alias did not restore camera control");
++	// SDL may already have sampled a release when a queued quick down edge is dispatched.
++	HostInputPadButton(1, SDL_GAMEPAD_BUTTON_SOUTH, true);
++	Check(guest_buttons == PAD_BUTTON_CROSS, "a quick Steam tap was swallowed");
++	HostInputPadButton(1, SDL_GAMEPAD_BUTTON_SOUTH, false);
++	Check(guest_buttons == 0, "a quick Steam tap was not released");
++}
++
++void TestSteamCustomMapping() {
++	Inputs inputs;
++	PadButton(SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1, true);
++	Check(guest_buttons == PAD_BUTTON_CIRCLE, "Steam defaults replaced a custom paddle mapping");
++	PadButton(SDL_GAMEPAD_BUTTON_SOUTH, true);
++	Check(guest_buttons == (PAD_BUTTON_CIRCLE | PAD_BUTTON_SQUARE), "custom Steam buttons were combined as default aliases");
++	PadButton(SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1, false);
++	Check(guest_buttons == PAD_BUTTON_SQUARE, "custom paddle release changed another custom button");
++	PadButton(SDL_GAMEPAD_BUTTON_SOUTH, false);
++	Check(guest_buttons == 0, "custom Steam button did not release");
++}
+ } // namespace
+ 
+-int main() {
++int main(int argc, char** argv) {
+ 	Config::Initialize();
+ 	Config::ConfigOptions options;
++	if (argc == 2 && std::string_view(argv[1]) == "--steam-profile") {
++		SDL_setenv_unsafe("ASTROHYBRID_TILT_TOGGLE", "0", 1);
++		Config::Load(options);
++		TestSteamProfileButtons();
++		Config::Shutdown();
++		return 0;
++	}
++	if (argc == 2 && std::string_view(argv[1]) == "--steam-custom") {
++		options.keymap = {"Pad:Circle=RightPaddle1", "Pad:Square=South"};
++		Config::Load(options);
++		TestSteamCustomMapping();
++		Config::Shutdown();
++		return 0;
++	}
+ 	options.keymap = {"Pad:Cross=LeftTrigger", "Pad:Circle=RightTrigger"};
+ 	Config::Load(options);
+ 	TestTouchPadStickHandoff();
+diff --git a/tests/steamControllerProfileTests.cpp b/tests/steamControllerProfileTests.cpp
+new file mode 100644
+index 0000000..fa46527
+--- /dev/null
++++ b/tests/steamControllerProfileTests.cpp
+@@ -0,0 +1,63 @@
++#include "libs/steamControllerProfile.h"
++
++#include <cmath>
++#include <array>
++#include <cstdio>
++
++using namespace Libs::SteamControllerProfile;
++
++int main() {
++	int checks = 0;
++	int failures = 0;
++	const auto check = [&](bool value, const char* message) {
++		++checks;
++		if (!value) {
++			++failures;
++			std::fprintf(stderr, "SteamControllerProfileTests: failed: %s\n", message);
++		}
++	};
++	for (uint16_t product = 0x1302; product <= 0x1305; ++product) {
++		check(IsController(0x28de, product), "USB, BLE and both receiver identities");
++	}
++	for (uint16_t product: std::array<uint16_t, 5> {0x1102, 0x1106, 0x1142, 0x1205, 0x11ff}) {
++		check(!IsController(0x28de, product), "legacy pad, Deck and virtual Xbox excluded");
++	}
++	check(!IsController(0x054c, 0x1302), "product without Valve vendor excluded");
++
++	const auto left = MapTouch(0, 0, 0.5f, 0.25f);
++	const auto right = MapTouch(1, 0, 0.5f, 0.75f);
++	check(left.finger == 0 && right.finger == 1, "two independent contact slots");
++	check(left.x == 0.25f && right.x == 0.75f, "left and right halves");
++	check(left.y == 0.25f && right.y == 0.75f, "vertical position preserved");
++	check(MapTouch(0, 0, 1.0f, 0.0f).x == MapTouch(1, 0, 0.0f, 0.0f).x, "surfaces meet at center");
++	const auto clamped = MapTouch(1, 0, 2.0f, -1.0f);
++	check(clamped.x == 1.0f && clamped.y == 0.0f, "coordinates clamped");
++	check(MapTouch(2, 0, 0, 0).finger < 0 && MapTouch(0, 1, 0, 0).finger < 0 &&
++	      MapTouch(-1, 0, 0, 0).finger < 0, "unsupported contact ignored");
++
++	std::array<bool, 32> physical {};
++	const auto map = [](int source) { return source == 12 ? 0 : source == 22 ? 21 : source; };
++	const auto held = [&](int source) { return physical[source]; };
++	const auto event = [&](int source, bool down) { return AliasDown(source, down, 32, map, held); };
++	check(event(0, true), "A pressed");
++	physical[0] = true;
++	physical[12] = true;
++	check(event(12, true), "R4 pressed while A held");
++	physical[0] = false;
++	check(event(0, false), "A release keeps R4 held");
++	physical[12] = false;
++	check(!event(12, false), "last alias release releases Cross");
++	check(!event(12, false), "repeated release stays released");
++	check(event(12, true), "quick down edge preserved even if SDL already sampled release");
++	physical[21] = true;
++	physical[22] = true;
++	check(event(21, true) && event(22, true), "both touchpads clicked");
++	physical[21] = false;
++	check(event(21, false), "one click released while other held");
++	physical[22] = false;
++	check(!event(22, false), "last click released");
++	check(!event(-1, true) && !event(32, true), "invalid source ignored");
++	check(!event(0, false), "fresh physical snapshot after reconnect or player switch");
++	std::printf("Steam controller profile: %d checks, %d failures\n", checks, failures);
++	return failures == 0 ? 0 : 1;
++}

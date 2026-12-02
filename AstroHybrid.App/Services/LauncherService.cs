@@ -502,11 +502,9 @@ namespace AstroHybrid.App.Services
             }
 
             // Controller settings
-            var padValues = new[] { "auto", "ps", "xbox", "switch", "generic" };
-            if (settings.Controller >= 0 && settings.Controller < padValues.Length)
-            {
-                env["ASTROHYBRID_PAD_PREFER"] = padValues[settings.Controller];
-            }
+            foreach (var setting in ControllerProfiles.RuntimeEnvironment(
+                         ControllerProfiles.ValueForIndex(settings.Controller), settings.MotionControls))
+                env[setting.Key] = setting.Value;
 
             // Vibration strength in percent (0-200); the Switch boost follows it instead of being a flat
             // 96 of 255, which made low strengths louder than the setting itself (#36).
@@ -535,7 +533,6 @@ namespace AstroHybrid.App.Services
             if (settings.Priority == "normal" || settings.Priority == "abovenormal" || settings.Priority == "high")
                 env["ASTROHYBRID_PRIORITY"] = settings.Priority;
             if (settings.CpPriority == 1 || settings.CpPriority == 2) env["KYTY_CP_PRIORITY"] = settings.CpPriority.ToString();
-            env["ASTROHYBRID_PAD_MOTION"] = settings.MotionControls ? "1" : "0";
             // Right-stick tilt on Xbox/generic pads: toggle instead of hold, and its strength (#146).
             if (settings.TiltToggle) env["ASTROHYBRID_TILT_TOGGLE"] = "1";
             env["ASTROHYBRID_TILT_STRENGTH"] = Math.Max(25, Math.Min(200, settings.TiltStrength)).ToString();

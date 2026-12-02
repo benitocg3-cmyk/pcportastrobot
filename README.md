@@ -43,7 +43,7 @@ Command line: `AstroHybrid.exe --setup "<dump folder or .zar>"` runs setup headl
 - **GPU:** Vulkan 1.3 capable GPU (8 GB VRAM recommended)
 - **RAM:** 16 GB
 
-**Controllers:** DualSense (HD haptics, controller speaker, light bar, adaptive triggers, motion sensors), DualShock 4, Xbox, Switch Pro and compatible pads, and generic pads (whichever pad you press becomes Player 1).
+**Controllers:** DualSense (HD haptics, controller speaker, light bar, adaptive triggers, motion sensors), DualShock 4, Xbox, Switch Pro and compatible pads, **Steam Controller (2026)**, and generic pads (whichever pad you press becomes Player 1). The [Steam Controller guide](Docs/STEAM_CONTROLLER.md) covers the native profile and the Steam Input alternative.
 
 ## Screenshots
 
@@ -72,6 +72,7 @@ Command line: `AstroHybrid.exe --setup "<dump folder or .zar>"` runs setup headl
 - **Full Controller Support:**
   - **DualSense:** HD haptics, controller speaker, adaptive triggers (adjustable strength), light bar, and gyro/accelerometer motion.
   - **DualShock 4, Xbox, Switch Pro & Generic Pads:** Full support with customizable vibration strength, Switch gyro calibration, and right-stick tilt/motion controls.
+  - **Steam Controller (2026):** Native USB, Bluetooth and Puck detection, a dedicated launcher profile, gyro/accelerometer relay, scaled rumble, two touchpads joined into the PS5 surface, and default rear-button bindings. Steam Input virtual pads use the Xbox path. Requires a runtime built with Kyty patch 0098; hardware validation is pending.
 
 ## Notes on Upscaling & Frame Generation
 

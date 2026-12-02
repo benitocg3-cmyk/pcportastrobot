@@ -15,7 +15,10 @@ namespace AstroHybrid.App.ViewModels
             _mainViewModel.PropertyChanged += (sender, e) => OnPropertyChanged(string.Empty);
         }
 
-        public string[] ControllerLabels => new[] { "Auto - the controller you press (recommended)", "PlayStation (DualSense, DualShock 4)", "Xbox", "Switch Pro (and compatible pads)", "Other / generic" };
+        public string[] ControllerLabels => ControllerProfiles.Labels;
+
+        public bool IsSteamControllerSelected => ControllerIndex == ControllerProfiles.SteamControllerIndex;
+        public string SteamControllerNote => ControllerProfiles.SteamControllerNote;
 
         public int ControllerIndex
         {
@@ -26,6 +29,7 @@ namespace AstroHybrid.App.ViewModels
                 {
                     _mainViewModel.Settings.Controller = value;
                     OnPropertyChanged();
+                    OnPropertyChanged(nameof(IsSteamControllerSelected));
                     _mainViewModel.OnPropertyChanged(nameof(MainWindowViewModel.Settings));
                 }
             }
@@ -186,8 +190,8 @@ namespace AstroHybrid.App.ViewModels
         }
 
         public string MotionNote => _mainViewModel.Settings.TiltToggle
-            ? "Motion sensors (shake/tilt) work on DualSense and Switch Pro controllers. Xbox and generic pads: press View/Back to tilt with the right stick, press it again to get the camera back."
-            : "Motion sensors (shake/tilt) work on DualSense and Switch Pro controllers. Xbox and generic pads: hold View/Back and move the right stick to tilt; release it to get the camera back.";
+            ? "Motion sensors (shake/tilt) work on DualSense, Switch Pro and native Steam Controller (2026). Xbox, Steam Input and generic pads: press View/Back to tilt with the right stick, press it again to get the camera back."
+            : "Motion sensors (shake/tilt) work on DualSense, Switch Pro and native Steam Controller (2026). Xbox, Steam Input and generic pads: hold View/Back and move the right stick to tilt; release it to get the camera back.";
 
         public string VibrationNote => "Vibration sets Xbox, Switch and other pads; a DualSense keeps its own haptics. " +
                                       "Pick Custom to type any strength from 0 to 200%. A very light setting can be too weak for a third-party Switch-style pad, which then needs 'Stronger vibration' or a higher strength.";

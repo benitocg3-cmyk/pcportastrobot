@@ -3,21 +3,14 @@ using System.Linq;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using AstroHybrid.App.Avalonia.Services;
+using AstroHybrid.App.Services;
 
 namespace AstroHybrid.App.Avalonia.Views;
 
 public partial class ControllerView : UserControl, IPageRefresh
 {
-    private static readonly string[] ControllerLabels =
-    {
-        "Auto - the controller you press (recommended)",
-        "PlayStation (DualSense, DualShock 4)",
-        "Xbox",
-        "Switch Pro (and compatible pads)",
-        "Other / generic",
-    };
-
-    private static readonly string[] ControllerValues = { "auto", "ps", "xbox", "switch", "generic" };
+    private static readonly string[] ControllerLabels = ControllerProfiles.Labels;
+    private static readonly string[] ControllerValues = ControllerProfiles.Values;
 
     private static readonly (string Label, int Percent)[] RumbleOptions =
     {
@@ -43,6 +36,7 @@ public partial class ControllerView : UserControl, IPageRefresh
         _settings = settings;
 
         ControllerBox.ItemsSource = ControllerLabels;
+        SteamNote.Text = ControllerProfiles.SteamControllerNote;
         SpeakerVolumeBox.ItemsSource = Enumerable.Range(0, 21).Select(i => $"{i * 5}%").ToArray();
         RumbleBox.ItemsSource = RumbleOptions.Select(option => option.Label).ToArray();
 
@@ -55,6 +49,7 @@ public partial class ControllerView : UserControl, IPageRefresh
 
         var controllerIndex = Array.IndexOf(ControllerValues, _settings.ControllerPref);
         ControllerBox.SelectedIndex = controllerIndex >= 0 ? controllerIndex : 0;
+        SteamNote.IsVisible = ControllerBox.SelectedIndex == ControllerProfiles.SteamControllerIndex;
 
         var rumbleIndex = Array.FindIndex(RumbleOptions, option => option.Percent == _settings.RumblePercent);
         RumbleBox.SelectedIndex = rumbleIndex >= 0 && _settings.RumblePercent >= 0 ? rumbleIndex : 8;
@@ -80,6 +75,7 @@ public partial class ControllerView : UserControl, IPageRefresh
         }
 
         RumbleCustomBox.IsEnabled = RumbleBox.SelectedIndex == 8;
+        SteamNote.IsVisible = ControllerBox.SelectedIndex == ControllerProfiles.SteamControllerIndex;
         Save();
     }
 
