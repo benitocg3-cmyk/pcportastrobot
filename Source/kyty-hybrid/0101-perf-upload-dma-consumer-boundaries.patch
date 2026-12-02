@@ -1,0 +1,416 @@
+From 0101000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: AstroHybrid <noreply@localhost>
+Date: Wed, 2 Dec 2026 09:00:00 +0100
+Subject: [PATCH] perf: publish DMA prefixes at waiting consumer boundaries
+
+Opt-in KYTY_UPLOAD_DMA_CONSUMER_CUT=1. Preserve all host-before-signal
+submission guards, GPU semaphore waits, source protections, FIFO copy order
+and ring retirement. Publish an already copied prefix before copying later
+jobs that its waiting graphics consumer does not need. Keep default-off
+grouping and record DMA host-submit wait totals separately.
+
+No measured gameplay or FPS benefit is claimed.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1033,6 +1033,14 @@
+ target_link_libraries(texture_set_cache_tests common fmt::fmt xxhash)
+ target_include_directories(texture_set_cache_tests PRIVATE ${inc_headers})
+ 
++add_executable(upload_consumer_boundary_tests EXCLUDE_FROM_ALL
++	"${KYTY_TESTS_DIR}/UploadConsumerBoundaryTests.cpp"
++)
++target_include_directories(upload_consumer_boundary_tests PRIVATE "${KYTY_SOURCE_DIR}")
++if(LINUX)
++	target_link_libraries(upload_consumer_boundary_tests Threads::Threads)
++endif()
++
+ add_executable(image_cache_gc_policy_tests EXCLUDE_FROM_ALL
+ 	"${KYTY_TESTS_DIR}/ImageCacheGcPolicyTests.cpp"
+ )
+@@ -1206,6 +1214,8 @@
+ 	add_test(NAME image_page_table COMMAND $<TARGET_FILE:image_page_table_tests>)
+ 	add_test(NAME texel_image_lookup COMMAND $<TARGET_FILE:texel_image_lookup_tests>)
+ 	add_test(NAME texture_set_cache COMMAND $<TARGET_FILE:texture_set_cache_tests>)
++	add_test(NAME upload_consumer_boundary COMMAND $<TARGET_FILE:upload_consumer_boundary_tests>)
++	set_tests_properties(upload_consumer_boundary PROPERTIES TIMEOUT 30)
+ 	add_test(NAME image_cache_gc_policy COMMAND $<TARGET_FILE:image_cache_gc_policy_tests>)
+ 	add_test(NAME image_clear_range COMMAND $<TARGET_FILE:image_clear_range_tests>)
+ 	add_test(NAME image_gpu_keep COMMAND $<TARGET_FILE:image_gpu_keep_tests>)
+diff --git a/src/graphics/host_gpu/renderer/cache/uploadDma.h b/src/graphics/host_gpu/renderer/cache/uploadDma.h
+--- a/src/graphics/host_gpu/renderer/cache/uploadDma.h
++++ b/src/graphics/host_gpu/renderer/cache/uploadDma.h
+@@ -4,6 +4,7 @@
+ #include "common/common.h"
+ #include "graphics/host_gpu/pageManager.h"
+ #include "graphics/host_gpu/renderer/commandScheduler.h"
++#include "graphics/host_gpu/renderer/cache/uploadConsumerBoundary.h"
+ #include "graphics/host_gpu/vulkanCommon.h"
+ 
+ #include <atomic>
+@@ -199,7 +200,7 @@
+ 
+ 	[[nodiscard]] std::optional<uint64_t> Allocate(uint64_t size);
+ 	void                                  Worker(std::stop_token stop);
+-	void                                  SubmitBatch(std::vector<Job>& jobs);
++	void                                  SubmitBatch(std::span<const Job> jobs);
+ 
+ 	GraphicContext&         m_graphics;
+ 	CommandScheduler&       m_scheduler;
+@@ -232,6 +233,14 @@
+ 	std::atomic<uint64_t>   m_host_bytes_done {0};
+ 	// Newest value whose transfer vkQueueSubmit2 has returned for (written by the worker).
+ 	std::atomic<uint64_t>   m_submitted {0};
++	// Only split host-copy batches at values a waiting consumer requested. Never bypass
++	// Submittable or allow a graphics wait before its transfer signal was submitted.
++	bool                   m_consumer_cut_enabled = false; // startup, read-only on workers
++	UploadConsumerBoundary m_consumer_boundary;
++	uint64_t               m_consumer_splits = 0; // worker, read after joining
++	std::atomic<uint64_t>   m_submit_wait_count {0};
++	std::atomic<uint64_t>   m_submit_wait_ns {0};
++	std::atomic<uint64_t>   m_submit_wait_max_ns {0};
+ 	// Shared.
+ 	std::mutex              m_mutex;
+ 	std::condition_variable m_available;
+diff --git a/src/graphics/host_gpu/renderer/cache/uploadDma.cpp b/src/graphics/host_gpu/renderer/cache/uploadDma.cpp
+--- a/src/graphics/host_gpu/renderer/cache/uploadDma.cpp
++++ b/src/graphics/host_gpu/renderer/cache/uploadDma.cpp
+@@ -137,6 +137,9 @@
+ 	for (auto buffer: buffers) {
+ 		m_batches.push_back({buffer, 0});
+ 	}
++	m_consumer_cut_enabled = EnvU64("KYTY_UPLOAD_DMA_CONSUMER_CUT", 0) != 0;
++	std::printf("Upload DMA consumer boundaries: %s (KYTY_UPLOAD_DMA_CONSUMER_CUT)\n",
++	            m_consumer_cut_enabled ? "on" : "off");
+ 	m_worker = std::jthread([this](std::stop_token stop) { Worker(stop); });
+ }
+ 
+@@ -153,6 +156,12 @@
+ 	if (m_enqueued != 0) {
+ 		WaitHost(m_enqueued);
+ 	}
++	std::printf("Upload DMA consumer boundaries: %" PRIu64
++	            " early batches; %" PRIu64 " host submit waits, %.3f ms total, %.3f ms longest\n",
++	            m_consumer_splits, m_submit_wait_count.load(std::memory_order_relaxed),
++	            static_cast<double>(m_submit_wait_ns.load(std::memory_order_relaxed)) / 1e6,
++	            static_cast<double>(m_submit_wait_max_ns.load(std::memory_order_relaxed)) / 1e6);
++	std::fflush(stdout);
+ 	if (m_pool != nullptr) {
+ 		m_graphics.device.destroyCommandPool(m_pool, nullptr);
+ 	}
+@@ -406,9 +415,22 @@
+ 	}
+ 	HangWatchdog::Scope wait_scope("upload-dma-submit", reinterpret_cast<uint64_t>(this), value,
+ 	                               submitted);
++	const auto start = std::chrono::steady_clock::now();
+ 	while (submitted < value) {
++		if (m_consumer_cut_enabled) {
++			// Re-request after progress: an earlier consumer may have taken priority.
++			m_consumer_boundary.Request(value, submitted);
++		}
+ 		m_submitted.wait(submitted, std::memory_order_acquire);
+ 		submitted = m_submitted.load(std::memory_order_acquire);
++	}
++	const auto ns = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
++	    std::chrono::steady_clock::now() - start).count());
++	m_submit_wait_count.fetch_add(1, std::memory_order_relaxed);
++	m_submit_wait_ns.fetch_add(ns, std::memory_order_relaxed);
++	auto maximum = m_submit_wait_max_ns.load(std::memory_order_relaxed);
++	while (ns > maximum && !m_submit_wait_max_ns.compare_exchange_weak(
++	                           maximum, ns, std::memory_order_relaxed)) {
+ 	}
+ }
+ 
+@@ -423,7 +445,7 @@
+ 	                     "wait upload DMA semaphore");
+ }
+ 
+-void UploadDma::SubmitBatch(std::vector<Job>& jobs) {
++void UploadDma::SubmitBatch(std::span<const Job> jobs) {
+ 	auto& batch = m_batches[m_next_batch];
+ 	m_next_batch = (m_next_batch + 1) % m_batches.size();
+ 	if (batch.value != 0) {
+@@ -505,6 +527,9 @@
+ 	                     "submit upload DMA copies");
+ 	// Graphics batches waiting for this value may reach their queue now (SubmitDependency).
+ 	m_submitted.store(value, std::memory_order_release);
++	if (m_consumer_cut_enabled) {
++		m_consumer_boundary.Published(value);
++	}
+ 	m_submitted.notify_all();
+ 	batch.value = value;
+ 	Profiler::CountFrameEvent(Profiler::FrameEvent::UploadDmaSubmits);
+@@ -562,12 +587,16 @@
+ 			PageManager::ApplyProtects(job.protects, true);
+ 		}
+ 		wait(1);
+-		for (const auto& job: jobs) {
+-			if (job.ticket != nullptr) {
+-				(void)ClaimAndCopy(*job.ticket, false);
+-			}
+-		}
+-		SubmitBatch(jobs);
++		// Preserve the protection pass above. Host-copy order is unchanged, but a needed
++		// prefix can reach the transfer queue before unrelated later host copies finish.
++		m_consumer_splits += CopyAndPublishUploads<Job>(
++		    jobs, m_submitted, m_consumer_cut_enabled ? &m_consumer_boundary : nullptr,
++		    [this](const Job& job) {
++			    if (job.ticket != nullptr) {
++				    (void)ClaimAndCopy(*job.ticket, false);
++			    }
++		    },
++		    [this](std::span<const Job> batch) { SubmitBatch(batch); });
+ 		jobs.clear();
+ 	}
+ }
+diff --git a/src/graphics/host_gpu/renderer/cache/uploadConsumerBoundary.h b/src/graphics/host_gpu/renderer/cache/uploadConsumerBoundary.h
+new file mode 100644
+--- /dev/null
++++ b/src/graphics/host_gpu/renderer/cache/uploadConsumerBoundary.h
+@@ -0,0 +1,72 @@
++#ifndef KYTY_UPLOAD_CONSUMER_BOUNDARY_H_
++#define KYTY_UPLOAD_CONSUMER_BOUNDARY_H_
++
++#include <atomic>
++#include <cstddef>
++#include <cstdint>
++#include <span>
++
++namespace Libs::Graphics {
++
++// Scheduling hint only. The existing submitted timeline and GPU waits remain authoritative.
++// Keep the earliest outstanding consumer instead of delaying it behind newer upload jobs.
++class UploadConsumerBoundary {
++public:
++	void Request(uint64_t value, uint64_t submitted) noexcept {
++		if (value == 0 || value <= submitted) {
++			return;
++		}
++		auto current = m_requested.load(std::memory_order_acquire);
++		while (current == 0 || current <= submitted || value < current) {
++			if (m_requested.compare_exchange_weak(current, value, std::memory_order_acq_rel,
++			                                      std::memory_order_acquire)) {
++				return;
++			}
++		}
++	}
++
++	[[nodiscard]] bool Reached(uint64_t copied, uint64_t submitted) const noexcept {
++		const auto requested = m_requested.load(std::memory_order_acquire);
++		return requested > submitted && requested <= copied;
++	}
++
++	void Published(uint64_t submitted) noexcept {
++		auto current = m_requested.load(std::memory_order_acquire);
++		while (current != 0 && current <= submitted) {
++			if (m_requested.compare_exchange_weak(current, 0, std::memory_order_acq_rel,
++			                                      std::memory_order_acquire)) {
++				return;
++			}
++		}
++	}
++
++private:
++	std::atomic<uint64_t> m_requested {0};
++};
++
++// `copy` prepares one job's host bytes. `publish` submits the prepared, contiguous prefix and
++// publishes its existing timeline through `submitted`. It must not publish before copy returns.
++// No job moves or disappears, no empty batch is published, and the final suffix always drains.
++template <typename Job, typename Copy, typename Publish>
++uint64_t CopyAndPublishUploads(std::span<const Job> jobs, const std::atomic<uint64_t>& submitted,
++                              UploadConsumerBoundary* boundary, Copy&& copy, Publish&& publish) {
++	uint64_t splits = 0;
++	size_t first = 0;
++	for (size_t i = 0; i < jobs.size(); ++i) {
++		copy(jobs[i]);
++		if (boundary != nullptr && i + 1 < jobs.size() &&
++		    boundary->Reached(jobs[i].value, submitted.load(std::memory_order_acquire))) {
++			publish(jobs.subspan(first, i + 1 - first));
++			first = i + 1;
++			++splits;
++		}
++	}
++	if (first < jobs.size()) {
++		publish(jobs.subspan(first));
++	}
++	return splits;
++}
++
++} // namespace Libs::Graphics
++
++#endif
+diff --git a/tests/UploadConsumerBoundaryTests.cpp b/tests/UploadConsumerBoundaryTests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/UploadConsumerBoundaryTests.cpp
+@@ -0,0 +1,168 @@
++#include "graphics/host_gpu/renderer/cache/uploadConsumerBoundary.h"
++
++#include <atomic>
++#include <cstdio>
++#include <cstdlib>
++#include <future>
++#include <span>
++#include <thread>
++#include <vector>
++
++using namespace Libs::Graphics;
++
++namespace {
++void Check(bool ok, const char* message) {
++	if (!ok) {
++		std::fprintf(stderr, "FAIL: %s\n", message);
++		std::abort();
++	}
++}
++struct Job { uint64_t value; uint64_t payload; };
++
++void TestNoRequestAndOffKeepOneBatch() {
++	const std::vector<Job> jobs {{1, 17}, {2, 29}, {3, 43}};
++	for (const bool enabled: {false, true}) {
++		UploadConsumerBoundary boundary;
++		if (!enabled) { boundary.Request(1, 0); }
++		std::atomic<uint64_t> submitted {0};
++		std::vector<uint64_t> copied, published;
++		const auto cuts = CopyAndPublishUploads<Job>(jobs, submitted, enabled ? &boundary : nullptr,
++		    [&](const Job& j) { copied.push_back(j.payload); },
++		    [&](std::span<const Job> batch) {
++			Check(copied.size() == jobs.size(), "unsolicited early publication");
++			for (const auto& j: batch) { published.push_back(j.payload); }
++			submitted.store(batch.back().value, std::memory_order_release);
++			boundary.Published(batch.back().value);
++		});
++		Check(cuts == 0 && copied == published, "baseline order or payload changed");
++	}
++}
++
++void TestNeededPrefixPrecedesUnrelatedCopy() {
++	UploadConsumerBoundary boundary;
++	std::atomic<uint64_t> submitted {0};
++	const std::vector<Job> jobs {{1, 10}, {2, 20}, {3, 30}, {4, 40}};
++	boundary.Request(2, 0);
++	std::vector<uint64_t> copied, published, ends;
++	const auto cuts = CopyAndPublishUploads<Job>(jobs, submitted, &boundary,
++	    [&](const Job& j) {
++		if (j.value == 3) { Check(submitted.load() == 2, "later copy delayed the needed prefix"); }
++		copied.push_back(j.payload);
++	}, [&](std::span<const Job> batch) {
++		Check(!batch.empty(), "empty publication");
++		Check(copied.size() >= published.size() + batch.size(), "published uncopied data");
++		for (const auto& j: batch) { published.push_back(j.payload); }
++		ends.push_back(batch.back().value);
++		submitted.store(batch.back().value, std::memory_order_release);
++		boundary.Published(batch.back().value);
++	});
++	Check(cuts == 1 && ends == std::vector<uint64_t>({2, 4}), "wrong consumer boundary");
++	Check(copied == published, "copy order, values or suffix changed");
++}
++
++void TestRequestsDuringCopiesAndMultipleConsumers() {
++	UploadConsumerBoundary boundary;
++	std::atomic<uint64_t> submitted {0};
++	const std::vector<Job> jobs {{1, 1}, {2, 2}, {3, 3}, {4, 4}, {5, 5}};
++	boundary.Request(4, 0);
++	boundary.Request(2, 0);
++	std::vector<uint64_t> ends;
++	const auto cuts = CopyAndPublishUploads<Job>(jobs, submitted, &boundary,
++	    [&](const Job& j) {
++		if (j.value == 3) { boundary.Request(4, submitted.load()); }
++	}, [&](std::span<const Job> batch) {
++		ends.push_back(batch.back().value);
++		submitted.store(batch.back().value, std::memory_order_release);
++		boundary.Published(batch.back().value);
++	});
++	Check(cuts == 2 && ends == std::vector<uint64_t>({2, 4, 5}), "consumer progress not re-requested");
++}
++
++void TestStaleFutureAndEmpty() {
++	UploadConsumerBoundary boundary;
++	boundary.Request(0, 0);
++	boundary.Request(1, 1);
++	Check(!boundary.Reached(1, 1), "already submitted request retained");
++	boundary.Request(2, 0);
++	boundary.Published(2);
++	// A waiter sampled the old submitted value before publication, then resumed late.
++	boundary.Request(2, 0);
++	Check(!boundary.Reached(3, 2), "late request caused a redundant cut");
++	boundary.Request(5, 2);
++	boundary.Published(2);
++	Check(!boundary.Reached(4, 2) && boundary.Reached(5, 2), "future request was cleared");
++	std::atomic<uint64_t> submitted {2};
++	int calls = 0;
++	Check(CopyAndPublishUploads<Job>({}, submitted, &boundary,
++	    [&](const Job&) { ++calls; }, [&](std::span<const Job>) { ++calls; }) == 0 && calls == 0,
++	    "empty work produced callbacks");
++	const std::vector<Job> jobs {{3, 1}, {4, 2}};
++	std::vector<uint64_t> ends;
++	const auto cuts = CopyAndPublishUploads<Job>(jobs, submitted, &boundary, [](const Job&) {},
++	    [&](std::span<const Job> batch) { ends.push_back(batch.back().value); });
++	Check(cuts == 0 && ends == std::vector<uint64_t>({4}), "future consumer prevented final drain");
++}
++
++void TestConsumerCanProceedWhileNextHostCopyIsHeld() {
++	UploadConsumerBoundary boundary;
++	std::atomic<uint64_t> submitted {0};
++	boundary.Request(1, 0);
++	const std::vector<Job> jobs {{1, 111}, {2, 222}};
++	std::promise<void> later_copy_started, allow_later;
++	auto reached_later = later_copy_started.get_future();
++	auto release_later = allow_later.get_future();
++	std::thread worker([&] {
++		CopyAndPublishUploads<Job>(jobs, submitted, &boundary, [&](const Job& j) {
++			if (j.value == 2) { later_copy_started.set_value(); release_later.wait(); }
++		}, [&](std::span<const Job> batch) {
++			submitted.store(batch.back().value, std::memory_order_release);
++			boundary.Published(batch.back().value);
++		});
++	});
++	reached_later.wait();
++	const bool prefix_available = submitted.load(std::memory_order_acquire) == 1;
++	allow_later.set_value();
++	worker.join();
++	Check(prefix_available && submitted.load() == 2, "consumer waited for unrelated held copy");
++}
++
++void TestConcurrentRequestsKeepEarliest() {
++	UploadConsumerBoundary boundary;
++	std::vector<std::thread> waiters;
++	for (uint64_t value = 1; value <= 16; ++value) {
++		waiters.emplace_back([&, value] { boundary.Request(value, 0); });
++	}
++	for (auto& waiter: waiters) { waiter.join(); }
++	Check(boundary.Reached(1, 0), "earliest concurrent consumer lost");
++	boundary.Published(1);
++	boundary.Request(16, 1);
++	Check(!boundary.Reached(15, 1) && boundary.Reached(16, 1), "later waiter cannot re-request");
++}
++
++void TestLateRequestPublishesOnlyCompletedJobs() {
++	UploadConsumerBoundary boundary;
++	std::atomic<uint64_t> submitted {0};
++	const std::vector<Job> jobs {{1, 101}, {2, 102}, {3, 103}, {4, 104}};
++	std::vector<uint64_t> ends;
++	const auto cuts = CopyAndPublishUploads<Job>(jobs, submitted, &boundary,
++	    [&](const Job& job) {
++		if (job.value == 3) { boundary.Request(1, 0); }
++	}, [&](std::span<const Job> batch) {
++		ends.push_back(batch.back().value);
++		submitted.store(batch.back().value, std::memory_order_release);
++		boundary.Published(batch.back().value);
++	});
++	Check(cuts == 1 && ends == std::vector<uint64_t>({3, 4}), "late request lost completed prefix");
++}
++} // namespace
++
++int main() {
++	TestNoRequestAndOffKeepOneBatch();
++	TestNeededPrefixPrecedesUnrelatedCopy();
++	TestRequestsDuringCopiesAndMultipleConsumers();
++	TestStaleFutureAndEmpty();
++	TestConsumerCanProceedWhileNextHostCopyIsHeld();
++	TestConcurrentRequestsKeepEarliest();
++	TestLateRequestPublishesOnlyCompletedJobs();
++	std::puts("Upload consumer boundaries: 7 tests passed");
++}
