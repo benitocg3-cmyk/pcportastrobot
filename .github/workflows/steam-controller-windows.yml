@@ -1,0 +1,75 @@
+name: Steam Controller complete Windows build
+
+on:
+  pull_request:
+    paths:
+      - 'Source/kyty-hybrid/0098-*'
+      - 'AstroHybrid.App/**'
+      - 'Tools/build-steam-controller-runtime.ps1'
+      - 'Tools/release/package-steam-controller.ps1'
+      - '.github/workflows/steam-controller-windows.yml'
+      - '.gitattributes'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: microsoft/setup-msbuild@v2
+      - uses: actions/cache@v4
+        id: llvm-cache
+        with:
+          path: ${{ runner.temp }}/llvm-22.1.3
+          key: llvm-22.1.3-windows-msvc-72ca54c3
+      - name: Build launcher and regression tests
+        run: |
+          msbuild Tests/AstroHybrid.App.Tests/AstroHybrid.App.Tests.csproj /restore /p:Configuration=Release /p:RestoreLockedMode=true /v:minimal /nologo
+          if ($LASTEXITCODE -ne 0) { throw 'Launcher/test build failed' }
+      - name: Run launcher tests
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -property installationPath
+          $vstest = Join-Path $vs 'Common7/IDE/CommonExtensions/Microsoft/TestWindow/vstest.console.exe'
+          $testDir = Join-Path $env:RUNNER_TEMP 'sc-tests'
+          $testTemp = Join-Path $env:RUNNER_TEMP 'sc-temp'
+          New-Item -ItemType Directory -Path $testDir,$testTemp -Force | Out-Null
+          Get-ChildItem 'Tests/AstroHybrid.App.Tests/bin/Release' -File | Copy-Item -Destination $testDir
+          $env:TEMP=$testTemp
+          $env:TMP=$testTemp
+          & $vstest (Join-Path $testDir 'AstroHybrid.App.Tests.dll') /Platform:x64 /Logger:trx "/ResultsDirectory:$env:GITHUB_WORKSPACE/Build/steam-controller-test-results"
+          if ($LASTEXITCODE -ne 0) { throw 'Launcher regression tests failed' }
+      - name: Build full renderer with the Steam Controller patch
+        run: ./Tools/build-steam-controller-runtime.ps1
+      - uses: actions/cache/save@v4
+        if: always() && env.ASTRO_LLVM_READY == 'true' && steps.llvm-cache.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/llvm-22.1.3
+          key: llvm-22.1.3-windows-msvc-72ca54c3
+      - name: Assemble complete installer with AnyPS5 and runtime dependencies
+        run: ./Tools/release/package-steam-controller.ps1 -RendererDirectory Build/steam-controller-renderer/artifact -OutDirectory Build/steam-controller-package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AstroHybrid-SteamController-Complete-Windows-x64
+          path: Build/steam-controller-package/**
+          include-hidden-files: true
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: SteamController-Build-Diagnostics
+          path: |
+            Build/steam-controller-renderer/build/Testing/Temporary/LastTest.log
+            Build/steam-controller-renderer/artifact/RENDERER-BUILD-INFO.json
+            Build/steam-controller-test-results/**
+          if-no-files-found: ignore
