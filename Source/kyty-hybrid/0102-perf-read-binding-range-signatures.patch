@@ -1,0 +1,704 @@
+From 0000000000000000000000000000000000000102 Mon Sep 17 00:00:00 2001
+From: AstroHybrid <noreply@localhost>
+Date: Wed, 2 Dec 2026 14:00:00 +0100
+Subject: [PATCH] perf(memory): isolate read binding signatures to affected slices
+
+Opt-in supplemental 64 KiB mutation serials for small read-only bindings.
+Keep coarse signatures for all writes, verification epochs and cross-slice
+reads. Publish conservative affected windows before existing bit mutations.
+No protection, payload, ownership or synchronization check is removed.
+
+---
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1032,6 +1032,14 @@
+ )
+ target_link_libraries(texture_set_cache_tests common fmt::fmt xxhash)
+ target_include_directories(texture_set_cache_tests PRIVATE ${inc_headers})
++
++add_executable(read_range_serials_tests EXCLUDE_FROM_ALL
++	"${KYTY_TESTS_DIR}/ReadRangeSerialsTests.cpp"
++)
++target_include_directories(read_range_serials_tests PRIVATE "${KYTY_SOURCE_DIR}")
++if(LINUX)
++	target_link_libraries(read_range_serials_tests Threads::Threads)
++endif()
+ 
+ add_executable(upload_consumer_boundary_tests EXCLUDE_FROM_ALL
+ 	"${KYTY_TESTS_DIR}/UploadConsumerBoundaryTests.cpp"
+@@ -1238,6 +1246,9 @@
+ 	add_test(NAME image_gpu_keep_device
+ 	         COMMAND $<TARGET_FILE:shader_recompiler_compute_tests> --gpu-keep-only)
+ 	add_test(NAME memory_tracker COMMAND $<TARGET_FILE:memory_tracker_tests>)
++	add_test(NAME memory_tracker_read_ranges COMMAND $<TARGET_FILE:memory_tracker_tests> --read-range-signatures)
++	add_test(NAME read_range_serials COMMAND $<TARGET_FILE:read_range_serials_tests>)
++	set_tests_properties(read_range_serials PROPERTIES TIMEOUT 30)
+ 	add_test(NAME page_manager COMMAND $<TARGET_FILE:page_manager_tests>)
+ 	add_test(NAME archive_file COMMAND $<TARGET_FILE:archive_file_tests>)
+ 	add_test(NAME trophy_system COMMAND $<TARGET_FILE:trophy_system_tests>)
+diff --git a/src/graphics/host_gpu/memoryTracker.cpp b/src/graphics/host_gpu/memoryTracker.cpp
+--- a/src/graphics/host_gpu/memoryTracker.cpp
++++ b/src/graphics/host_gpu/memoryTracker.cpp
+@@ -8,8 +8,9 @@
+ static_assert(std::atomic<void*>::is_always_lock_free);
+ 
+ MemoryTracker::MemoryTracker(PageManager& page_manager, bool track_cpu_mutations,
+-                             FaultPolicy fault_policy)
++                             FaultPolicy fault_policy, bool read_range_serials)
+     : m_page_manager(page_manager), m_track_cpu_mutations(track_cpu_mutations),
++      m_read_range_serials(read_range_serials),
+       m_fault_policy(fault_policy) {
+ 	if (m_fault_policy.ahead_pages == 0 ||
+ 	    (m_fault_policy.ahead_pages & (m_fault_policy.ahead_pages - 1)) != 0 ||
+@@ -207,7 +208,8 @@
+ 	if (auto* manager = m_regions[index].load(std::memory_order_acquire); manager != nullptr) {
+ 		return manager;
+ 	}
+-	auto  manager = std::make_unique<RegionManager>(m_page_manager, index * TRACKER_REGION_SIZE);
++	auto  manager = std::make_unique<RegionManager>(m_page_manager, index * TRACKER_REGION_SIZE,
++	                                                   m_read_range_serials);
+ 	auto* ptr     = manager.get();
+ 	m_region_storage.push_back(std::move(manager));
+ 	// New regions start entirely CPU dirty. Notify before making the region visible.
+diff --git a/src/graphics/host_gpu/memoryTracker.h b/src/graphics/host_gpu/memoryTracker.h
+--- a/src/graphics/host_gpu/memoryTracker.h
++++ b/src/graphics/host_gpu/memoryTracker.h
+@@ -23,7 +23,7 @@
+ 	using FaultPolicy = RegionManager::FaultPolicy;
+ 
+ 	explicit MemoryTracker(PageManager& page_manager, bool track_cpu_mutations = false,
+-	                       FaultPolicy fault_policy = {});
++	                       FaultPolicy fault_policy = {}, bool read_range_serials = false);
+ 	~MemoryTracker();
+ 
+ 	KYTY_CLASS_NO_COPY(MemoryTracker);
+@@ -120,6 +120,20 @@
+ 	[[nodiscard]] uint64_t RangeSignature(uint64_t vaddr, uint64_t size) const noexcept {
+ 		return SumRegions(vaddr, size, [](const RegionManager& manager) { return manager.Serial(); });
+ 	}
++	// Opt-in read-only memo signature: one acquire for bindings wholly inside a 64 KiB
++	// slice; larger/cross-slice ranges keep the original coarse signature. Range keys never
++	// change domains. No chunk allocation or region creation on lookup.
++	[[nodiscard]] uint64_t ReadRangeSignature(uint64_t vaddr, uint64_t size) const noexcept {
++		constexpr uint64_t slice_bytes = ReadRangeSerials::SlicePages * TRACKER_PAGE_SIZE;
++		if (!m_read_range_serials || size == 0 || vaddr >= TRACKER_ADDRESS_SIZE ||
++		    size > TRACKER_ADDRESS_SIZE - vaddr ||
++		    vaddr / slice_bytes != (vaddr + size - 1) / slice_bytes) {
++			return RangeSignature(vaddr, size);
++		}
++		const auto* region = m_regions[vaddr / TRACKER_REGION_SIZE].load(std::memory_order_acquire);
++		return region != nullptr
++		           ? region->ReadSerial((vaddr % TRACKER_REGION_SIZE) / TRACKER_PAGE_SIZE) : 0;
++	}
+ 	// The same over the regions' dirtying serials (RegionManager::Dirtied): unchanged means no page
+ 	// of the range's regions turned CPU-dirty in between (verify modes). 0 as above.
+ 	[[nodiscard]] uint64_t RangeDirtiedSignature(uint64_t vaddr, uint64_t size) const noexcept {
+@@ -457,6 +471,7 @@
+ 	std::mutex                                     m_region_mutex;
+ 	PageManager&                                   m_page_manager;
+ 	const bool                                     m_track_cpu_mutations;
++	const bool                                     m_read_range_serials;
+ 	std::atomic_uint64_t                            m_cpu_mutation_epoch {1};
+ 	const FaultPolicy                              m_fault_policy;
+ 	std::atomic_uint32_t                           m_frame {1};
+diff --git a/src/graphics/host_gpu/readRangeSerials.h b/src/graphics/host_gpu/readRangeSerials.h
+new file mode 100644
+--- /dev/null
++++ b/src/graphics/host_gpu/readRangeSerials.h
+@@ -0,0 +1,47 @@
++#ifndef EMULATOR_SRC_GRAPHICS_HOST_GPU_READRANGESERIALS_H_
++#define EMULATOR_SRC_GRAPHICS_HOST_GPU_READRANGESERIALS_H_
++
++#include <array>
++#include <atomic>
++#include <cstddef>
++#include <cstdint>
++
++namespace Libs::Graphics {
++
++// Supplemental read-only memo generations for one 4 MiB tracker region. The caller holds
++// its existing region lock while publishing a new, monotonically increasing region serial,
++// BEFORE changing any CPU/GPU dirty, hot or readback-pending bit in [first, last).
++// An unchanged slice serial proves no relevant bit in that slice changed since the read.
++// It is not a content hash, ownership proof, completion marker, or substitute for protection.
++class ReadRangeSerials final {
++public:
++	static constexpr size_t RegionPages = 1024;
++	static constexpr size_t SlicePages = 16;
++	static constexpr size_t Slices = RegionPages / SlicePages;
++
++	ReadRangeSerials() noexcept {
++		for (auto& serial: m_serials) {
++			serial.store(1, std::memory_order_relaxed);
++		}
++	}
++
++	// Nonempty, region-bounded page ranges only (RegionManager validates byte ranges).
++	void Publish(size_t first, size_t last, uint64_t serial) noexcept {
++		for (auto slice = first / SlicePages; slice <= (last - 1) / SlicePages; ++slice) {
++			m_serials[slice].store(serial, std::memory_order_release);
++		}
++	}
++
++	[[nodiscard]] uint64_t Read(size_t page) const noexcept {
++		return m_serials[page / SlicePages].load(std::memory_order_acquire);
++	}
++
++private:
++	std::array<std::atomic<uint64_t>, Slices> m_serials;
++};
++
++static_assert(std::atomic<uint64_t>::is_always_lock_free);
++
++} // namespace Libs::Graphics
++
++#endif // EMULATOR_SRC_GRAPHICS_HOST_GPU_READRANGESERIALS_H_
+diff --git a/src/graphics/host_gpu/regionManager.h b/src/graphics/host_gpu/regionManager.h
+--- a/src/graphics/host_gpu/regionManager.h
++++ b/src/graphics/host_gpu/regionManager.h
+@@ -8,6 +8,7 @@
+ #include "graphics/host_gpu/pageManager.h"
+ #include "graphics/host_gpu/parkingLock.h"
+ #include "graphics/host_gpu/regionDefinitions.h"
++#include "graphics/host_gpu/readRangeSerials.h"
+ 
+ #include <algorithm>
+ #include <array>
+@@ -32,6 +33,8 @@
+ #endif
+ 
+ namespace Libs::Graphics {
++
++static_assert(ReadRangeSerials::RegionPages == TRACKER_REGION_PAGES);
+ 
+ // Waiters spin, then park (ParkingSpinLock, KYTY_TRACKER_LOCK_PARK); with parking off they spin
+ // as before: reading only with pause under KYTY_RENDERER_BATCH, else retrying back to back.
+@@ -95,10 +98,13 @@
+ 
+ class RegionManager final {
+ public:
+-	RegionManager(PageManager& page_manager, uint64_t cpu_addr)
++	RegionManager(PageManager& page_manager, uint64_t cpu_addr, bool read_range_serials = false)
+ 	    : m_page_manager(page_manager), m_cpu_addr(cpu_addr) {
+ 		if (m_cpu_addr % TRACKER_REGION_SIZE != 0) {
+ 			EXIT("invalid region tracking manager construction\n");
++		}
++		if (read_range_serials) {
++			m_read_serials = std::make_unique<ReadRangeSerials>();
+ 		}
+ 		m_cpu_dirty.Fill();
+ 		m_writable.Fill();
+@@ -115,6 +121,11 @@
+ 	// starts at 1, so an existing region always contributes to a signature.
+ 	[[nodiscard]] uint64_t Serial() const noexcept {
+ 		return m_serial.load(std::memory_order_acquire);
++	}
++	// A read-only binding wholly inside one 64 KiB slice uses this serial. All other
++	// signatures retain Serial(), including writable bindings and verification epochs.
++	[[nodiscard]] uint64_t ReadSerial(size_t page) const noexcept {
++		return m_read_serials != nullptr ? m_read_serials->Read(page) : Serial();
+ 	}
+ 	// Dirtying serial (MemoryTracker::RangeDirtiedSignature): advanced, under `lock` and before the
+ 	// bits change, by every transition that can turn a page of this region CPU-dirty (write
+@@ -179,7 +190,7 @@
+ 			const bool       changes = enable ? current.Count() != end - start : current.Any();
+ 			if (changes ||
+ 			    (source == DirtySource::Gpu && RegionBits(m_readback_pending, start, end).Any())) {
+-				Bump();
++				Bump(start, end);
+ 			}
+ 			if (source == DirtySource::Cpu && enable && changes) {
+ 				BumpDirtied();
+@@ -220,7 +231,7 @@
+ 		if constexpr (clear) {
+ 			if (mask.Any() ||
+ 			    (source == DirtySource::Gpu && RegionBits(m_readback_pending, start, end).Any())) {
+-				Bump();
++				Bump(start, end);
+ 			}
+ 			bits.UnsetRange(start, end);
+ 			if constexpr (source == DirtySource::Cpu) {
+@@ -271,8 +282,12 @@
+ 			EXIT("CPU dirty state conflicts with GPU dirty state\n");
+ 		}
+ 		FaultResult result;
+-		// Dirty bits (and possibly the hot set) change below.
+-		Bump();
++		// Publish the full possible fault-ahead window before changing any dirty/hot bit.
++		const size_t changed_begin = start / policy.ahead_pages * policy.ahead_pages;
++		const size_t changed_end = std::min<size_t>(
++		    (end + policy.ahead_pages - 1) / policy.ahead_pages * policy.ahead_pages,
++		    TRACKER_REGION_PAGES);
++		Bump(changed_begin, changed_end);
+ 		BumpDirtied();
+ 		// Only pages this tracker protected fault through it; already CPU-dirty pages fault for
+ 		// another watcher (an image) and are not part of a fault/reprotect cycle.
+@@ -280,15 +295,11 @@
+ 		result.already_dirty = already_dirty.Any();
+ 		m_cpu_dirty.SetRange(start, end);
+ 		// The pages whose CPU-dirty bits may change: the faulting ones and the fault-ahead window.
+-		size_t changed_begin = start;
+-		size_t changed_end   = end;
+ 		if (policy.ahead_pages > 1) {
+ 			const size_t window_begin = start / policy.ahead_pages * policy.ahead_pages;
+ 			const size_t window_end = std::min<size_t>((end + policy.ahead_pages - 1) /
+ 			                                               policy.ahead_pages * policy.ahead_pages,
+ 			                                           TRACKER_REGION_PAGES);
+-			changed_begin           = std::min(changed_begin, window_begin);
+-			changed_end             = std::max(changed_end, window_end);
+ 			RegionBits all;
+ 			all.Fill();
+ 			const RegionBits window =
+@@ -350,7 +361,7 @@
+ 		// Hot pages stay as they are (keep_hot) or return to normal tracking; CPU-dirty pages that
+ 		// are not hot are cleared. Recording which hot pages an upload visited changes no bits.
+ 		if ((hot.Any() && !keep_hot) || (RegionBits(m_cpu_dirty, start, end) & ~hot).Any()) {
+-			Bump();
++			Bump(start, end);
+ 		}
+ 		if (hot.Any()) {
+ 			if (keep_hot) {
+@@ -389,7 +400,7 @@
+ 		const RegionBits hot(m_hot, start, end);
+ 		const auto       demoted = static_cast<uint32_t>(hot.Count());
+ 		if (demoted != 0) {
+-			Bump();
++			Bump(start, end);
+ 			m_hot ^= hot;
+ 			hot_count.fetch_sub(demoted, std::memory_order_relaxed);
+ 		}
+@@ -409,7 +420,7 @@
+ 		if (settled == 0) {
+ 			return 0;
+ 		}
+-		Bump();
++		Bump(start, end);
+ 		m_hot ^= hot;
+ 		hot_count.fetch_sub(settled, std::memory_order_relaxed);
+ 		m_cpu_dirty ^= hot;
+@@ -470,7 +481,7 @@
+ 		const auto [start, end] = GetPageRange(vaddr, size);
+ 		const RegionBits dirty(m_gpu_dirty, start, end);
+ 		if (dirty.Any()) {
+-			Bump();
++			Bump(start, end);
+ 		}
+ 		for (const auto [first, last]: dirty) {
+ 			m_readback_pending.SetRange(first, last);
+@@ -483,7 +494,7 @@
+ 		const RegionBits pending(m_readback_pending, start, end);
+ 		uint64_t         cleared = 0;
+ 		if (pending.Any()) {
+-			Bump();
++			Bump(start, end);
+ 		}
+ 		for (const auto [first, last]: pending) {
+ 			m_gpu_dirty.UnsetRange(first, last);
+@@ -508,7 +519,12 @@
+ 
+ private:
+ 	// Callers hold `lock`: the serial advances before the bits it describes change.
+-	void Bump() noexcept { m_serial.fetch_add(1, std::memory_order_release); }
++	void Bump(size_t first = 0, size_t last = TRACKER_REGION_PAGES) noexcept {
++		const auto serial = m_serial.fetch_add(1, std::memory_order_release) + 1;
++		if (m_read_serials != nullptr) {
++			m_read_serials->Publish(first, last, serial);
++		}
++	}
+ 	// Callers hold `lock`, before pages become CPU-dirty (Dirtied).
+ 	void BumpDirtied() noexcept { m_dirtied.fetch_add(1, std::memory_order_release); }
+ 
+@@ -587,6 +603,7 @@
+ 	// Hot pages: always a subset of m_cpu_dirty (never GPU-dirty).
+ 	RegionBits                    m_hot;
+ 	std::unique_ptr<FaultHistory> m_history;
++	std::unique_ptr<ReadRangeSerials> m_read_serials;
+ 	std::atomic<uint64_t>         m_serial {1};
+ 	std::atomic<uint64_t>         m_dirtied {1};
+ 	// Lock-free copies of m_gpu_dirty and m_cpu_dirty (Publish*Mirror), on their own cache lines.
+diff --git a/src/graphics/host_gpu/renderer/cache/bufferCache.cpp b/src/graphics/host_gpu/renderer/cache/bufferCache.cpp
+--- a/src/graphics/host_gpu/renderer/cache/bufferCache.cpp
++++ b/src/graphics/host_gpu/renderer/cache/bufferCache.cpp
+@@ -690,6 +690,15 @@
+ 
+ // KYTY_BINDING_EPOCH_MEMO (default on; =0 off): read bindings reused within a sync epoch
+ // (BufferCache::BindingMemo).
++// Experimental CPU-side read memo only. Unset or 0 preserves coarse signatures.
++bool ReadRangeSerialsEnabled() {
++	static const bool enabled = [] {
++		const auto* value = std::getenv("KYTY_READ_RANGE_SIGNATURES");
++		return value != nullptr && std::strcmp(value, "1") == 0;
++	}();
++	return enabled;
++}
++
+ bool BindingEpochMemoEnabled() {
+ 	static const bool enabled = [] {
+ 		const auto* value = std::getenv("KYTY_BINDING_EPOCH_MEMO");
+@@ -1500,7 +1509,8 @@
+                              graphics.sparse_residency_buffer_enabled),
+       m_bda_incremental_sync(IncrementalBdaSyncEnabled()),
+       m_bda_hot_sync(m_bda_incremental_sync && BdaHotSyncEnabled()),
+-      m_memory_tracker(page_manager, m_bda_incremental_sync, BufferFaultPolicy()),
++      m_memory_tracker(page_manager, m_bda_incremental_sync, BufferFaultPolicy(),
++                       ReadRangeSerialsEnabled()),
+       m_hot_quiet_frames(HotPageQuietFrames()),
+       m_hot_check_limit(HotPageCheckLimit()),
+       m_range_memo(RangeMemoEnabled() ? std::make_unique<RangeMemo[]>(RangeMemoSlots) : nullptr),
+@@ -1526,6 +1536,8 @@
+ 	// The verify mode tells guest writes from missed pages by the fault epoch, which the tracker
+ 	// keeps only with incremental BDA synchronization.
+ 	m_bda_epoch_verify = m_bda_epoch_skip && m_bda_incremental_sync ? BdaEpochVerifyMode() : 0;
++	std::printf("Read binding range signatures: %s (KYTY_READ_RANGE_SIGNATURES; 64 KiB slices)\n",
++	            ReadRangeSerialsEnabled() ? "on" : "off");
+ 	if (SyncEpoch::Enabled() && BindingEpochMemoEnabled()) {
+ 		const bool large      = CpCommit::Enabled(CpCommit::Part::BindSlots);
+ 		m_binding_memo_shift  = large ? 49u : 53u;
+@@ -4025,7 +4037,7 @@
+ 	}
+ 	const auto sig_start = CommitStats::StepsEnabled() ? CommitStats::Now() : 0;
+ 	const auto epoch  = SyncEpoch::Current();
+-	const auto before = m_memory_tracker.RangeSignature(vaddr, size);
++	const auto before = m_memory_tracker.ReadRangeSignature(vaddr, size);
+ 	if (sig_start != 0) {
+ 		CommitStats::AddSub(CommitStats::Sub::ReadSig, CommitStats::Now() - sig_start);
+ 	}
+@@ -4084,13 +4096,13 @@
+ 				cross = !stream && m_binding_memo_cross &&
+ 				        QueryUploadSnapshot(m_memory_tracker, vaddr, size, relaxed, cpu_only) &&
+ 				        !relaxed.cpu && !m_memory_tracker.IsRegionCpuModified(vaddr, size) &&
+-				        m_memory_tracker.RangeSignature(vaddr, size) == before;
++				        m_memory_tracker.ReadRangeSignature(vaddr, size) == before;
+ 				if (fast) {
+ 					auto& totals = m_written_epoch_totals;
+ 					totals.read_fast++;
+ 					totals.read_verify_checks++;
+ 					if (!cross) {
+-						if (m_memory_tracker.RangeSignature(vaddr, size) != before) {
++						if (m_memory_tracker.ReadRangeSignature(vaddr, size) != before) {
+ 							totals.read_verify_races++;
+ 						} else {
+ 							totals.read_verify_mismatches++;
+@@ -4200,7 +4212,7 @@
+ 	const BufferLookupStats::PartScope lean_scope(BufferLookupStats::Part::ReadNow);
+ 	bool cpu_dirty = true;
+ 	if (!m_memory_tracker.QueryCpuDirtyRelaxed(vaddr, size, cpu_dirty) || cpu_dirty ||
+-	    m_memory_tracker.RangeSignature(vaddr, size) != before) {
++	    m_memory_tracker.ReadRangeSignature(vaddr, size) != before) {
+ 		return false;
+ 	}
+ 	const auto structure = m_bda_structure_epoch.load(std::memory_order_acquire);
+@@ -4217,7 +4229,7 @@
+ 		BufferId   obtained {};
+ 		const auto normal = ObtainBufferNow(vaddr, size, false, false, id, &obtained);
+ 		if (normal != result) {
+-			if (m_memory_tracker.RangeSignature(vaddr, size) != before) {
++			if (m_memory_tracker.ReadRangeSignature(vaddr, size) != before) {
+ 				m_binding_memo_totals.lean_verify_races++;
+ 			} else {
+ 				m_binding_memo_totals.lean_verify_mismatches++;
+@@ -4273,7 +4285,7 @@
+ 	entry.buffer = result.first;
+ 	if (result.first == &m_stream_buffer) {
+ 		// The decision and the copy saw one tracker state: no transition since `before`.
+-		if (m_memory_tracker.RangeSignature(vaddr, size) != before) {
++		if (m_memory_tracker.ReadRangeSignature(vaddr, size) != before) {
+ 			return;
+ 		}
+ 		entry.signature = before;
+@@ -4281,7 +4293,7 @@
+ 		entry.kind      = BindingMemoKind::Stream;
+ 	} else {
+ 		const auto structure = m_bda_structure_epoch.load(std::memory_order_acquire);
+-		const auto after     = m_memory_tracker.RangeSignature(vaddr, size);
++		const auto after     = m_memory_tracker.ReadRangeSignature(vaddr, size);
+ 		if (structure == UINT64_MAX || after == 0 || IsBufferInvalid(id) ||
+ 		    &m_slot_buffers[id] != result.first) {
+ 			return;
+@@ -4292,7 +4304,7 @@
+ 			// pages left CPU-dirty and nothing GPU-dirty).
+ 			MemoryTracker::DirtyState state;
+ 			if (!m_memory_tracker.QueryDirtyRelaxed(vaddr, size, state) || (state.cpu && !state.gpu) ||
+-			    m_memory_tracker.RangeSignature(vaddr, size) != after) {
++			    m_memory_tracker.ReadRangeSignature(vaddr, size) != after) {
+ 				return;
+ 			}
+ 		}
+@@ -4320,7 +4332,7 @@
+ 	// The tracker bits the hit relied on and the decision the normal path takes from them. A
+ 	// transition since the hit's signature read (a guest write fault) raced this check.
+ 	const auto state          = m_memory_tracker.QueryDirty(vaddr, size);
+-	const bool quiet          = m_memory_tracker.RangeSignature(vaddr, size) == memo.signature;
++	const bool quiet          = m_memory_tracker.ReadRangeSignature(vaddr, size) == memo.signature;
+ 	const bool decides_stream = size <= CACHING_PAGESIZE && state.cpu && !state.gpu;
+ 	BufferId   obtained {};
+ 	const auto fresh = ObtainBufferNow(vaddr, size, false, false, id, &obtained);
+diff --git a/tests/MemoryTrackerTests.cpp b/tests/MemoryTrackerTests.cpp
+--- a/tests/MemoryTrackerTests.cpp
++++ b/tests/MemoryTrackerTests.cpp
+@@ -179,8 +179,10 @@
+                         &old_protection) != 0;
+ }
+ 
++bool g_read_range_signatures = false;
++
+ struct TrackerHarness {
+-  TrackerHarness() : tracker(page_manager) {}
++  TrackerHarness() : tracker(page_manager, false, {}, g_read_range_signatures) {}
+ 
+   PageManager page_manager;
+   MemoryTracker tracker;
+@@ -993,7 +995,7 @@
+ struct PolicyHarness {
+   explicit PolicyHarness(MemoryTracker::FaultPolicy policy,
+                          bool track_cpu_mutations = false)
+-      : tracker(page_manager, track_cpu_mutations, policy) {}
++      : tracker(page_manager, track_cpu_mutations, policy, g_read_range_signatures) {}
+ 
+   PageManager page_manager;
+   MemoryTracker tracker;
+@@ -2095,6 +2097,118 @@
+   Release(memory);
+ }
+ 
++// Supplemental signatures must never hide a mutation of the queried slice. The existing
++// region and dirtying signatures retain their original contract for every caller.
++void TestReadRangeSignatureIsolationAndFallback() {
++  for (const bool enabled : {false, true}) {
++    PageManager page_manager;
++    MemoryTracker tracker(page_manager, true, {}, enabled);
++    constexpr uint64_t region = Libs::Graphics::TRACKER_REGION_SIZE;
++    constexpr uint64_t slice = 64 * 1024;
++    auto *memory = AllocateFixedGuestRange(region * 2, 0x10000000);
++    const auto address = reinterpret_cast<uint64_t>(memory);
++    Check(tracker.ReadRangeSignature(address, 1) == 0, "missing read region has a signature");
++    UploadAll(tracker, address, region * 2);
++    const auto initial = tracker.ReadRangeSignature(address, 1);
++    const auto coarse = tracker.RangeSignature(address, 1);
++    WriteFault(tracker, address + slice);
++    Check(tracker.RangeSignature(address, 1) != coarse, "coarse serial lost its original coverage");
++    Check((tracker.ReadRangeSignature(address, 1) == initial) == enabled,
++          "disjoint-slice write did not retain the chosen signature policy");
++    Check(tracker.ReadRangeSignature(address + slice - 1, 2) ==
++              tracker.RangeSignature(address + slice - 1, 2) &&
++              tracker.ReadRangeSignature(address + region - 1, 2) ==
++              tracker.RangeSignature(address + region - 1, 2),
++          "cross-slice/region reads did not use coarse fallback");
++    const auto before = tracker.ReadRangeSignature(address, 1);
++    WriteFault(tracker, address + TRACKER_PAGE_SIZE);
++    Check(tracker.ReadRangeSignature(address, 1) != before,
++          "same-slice neighbor mutation must invalidate a read memo");
++    Check(tracker.ReadRangeSignature(address, 0) == 0 &&
++              tracker.ReadRangeSignature(TRACKER_ADDRESS_SIZE, 1) == 0 &&
++              tracker.ReadRangeSignature(TRACKER_ADDRESS_SIZE - 1, 2) == 0,
++          "invalid read ranges must never supply a signature");
++    tracker.UntrackMemory(address, region * 2);
++    Release(memory);
++  }
++}
++
++void TestReadRangeSignatureOwnershipTransitions() {
++  PageManager page_manager;
++  MemoryTracker tracker(page_manager, true, {}, true);
++  constexpr uint64_t region = Libs::Graphics::TRACKER_REGION_SIZE;
++  constexpr uint64_t slice = 64 * 1024;
++  auto *memory = AllocateFixedGuestRange(region, 0x10000000);
++  const auto address = reinterpret_cast<uint64_t>(memory);
++  UploadAll(tracker, address, region);
++  const auto neighbor = tracker.ReadRangeSignature(address + slice, 1);
++  const auto changed = [&](auto &&operation) {
++    const auto before = tracker.ReadRangeSignature(address, 1);
++    operation();
++    Check(tracker.ReadRangeSignature(address, 1) != before,
++          "ownership/dirty/readback transition did not invalidate its slice");
++    Check(tracker.ReadRangeSignature(address + slice, 1) == neighbor,
++          "bounded ownership transition invalidated an unrelated slice");
++  };
++  changed([&] { tracker.MarkRegionAsCpuModified(address, TRACKER_PAGE_SIZE); });
++  changed([&] { UploadAll(tracker, address, TRACKER_PAGE_SIZE); });
++  changed([&] { tracker.MarkRegionAsGpuModified(address, TRACKER_PAGE_SIZE); });
++  changed([&] { tracker.MarkReadbackPending(address, TRACKER_PAGE_SIZE); });
++  changed([&] { (void)tracker.UnmarkReadbackPending(address, TRACKER_PAGE_SIZE); });
++  tracker.MarkRegionAsGpuModified(address, TRACKER_PAGE_SIZE);
++  changed([&] { tracker.UnmarkRegionAsGpuModified(address, TRACKER_PAGE_SIZE); });
++  tracker.MarkRegionAsGpuModified(address, TRACKER_PAGE_SIZE);
++  changed([&] {
++    tracker.ForEachDownloadRange<true>(address, TRACKER_PAGE_SIZE,
++                                     [](uint64_t, uint64_t) noexcept {});
++  });
++  changed([&] { tracker.UntrackMemory(address, TRACKER_PAGE_SIZE); });
++  tracker.UntrackMemory(address, region);
++  Release(memory);
++}
++
++void TestReadRangeSignatureFaultAheadAndHotTransitions() {
++  PageManager page_manager;
++  MemoryTracker::FaultPolicy policy;
++  policy.ahead_pages = 32; // larger than a signature slice: both slices must be published
++  policy.hot_frames = 1;
++  policy.hot_max = 8;
++  MemoryTracker tracker(page_manager, true, policy, true);
++  constexpr uint64_t region = Libs::Graphics::TRACKER_REGION_SIZE;
++  constexpr uint64_t slice = 64 * 1024;
++  auto *memory = AllocateFixedGuestRange(region, 0x10000000);
++  const auto address = reinterpret_cast<uint64_t>(memory);
++  UploadAll(tracker, address, region);
++  const auto first = tracker.ReadRangeSignature(address, 1);
++  const auto second = tracker.ReadRangeSignature(address + slice, 1);
++  const auto third = tracker.ReadRangeSignature(address + slice * 2, 1);
++  WriteFault(tracker, address);
++  Check(tracker.ReadRangeSignature(address, 1) != first &&
++            tracker.ReadRangeSignature(address + slice, 1) != second &&
++            tracker.ReadRangeSignature(address + slice * 2, 1) == third,
++        "fault-ahead did not publish its full possible window");
++  Check(tracker.HotPageCount() == 1, "hot promotion setup failed");
++  auto before = tracker.ReadRangeSignature(address, 1);
++  tracker.DemoteHotPages(address, TRACKER_PAGE_SIZE);
++  Check(tracker.ReadRangeSignature(address, 1) != before, "hot demotion was not published");
++  UploadAll(tracker, address, region);
++  tracker.AdvanceFrame();
++  WriteFault(tracker, address);
++  before = tracker.ReadRangeSignature(address, 1);
++  const auto settled = tracker.SettleHotPages(address, TRACKER_PAGE_SIZE);
++  Check(settled.size() == 1 && tracker.ReadRangeSignature(address, 1) != before,
++        "hot settle was not published");
++  tracker.AdvanceFrame();
++  WriteFault(tracker, address);
++  before = tracker.ReadRangeSignature(address, 1);
++  for (unsigned frame = 0; frame < 5; ++frame) { tracker.AdvanceFrame(); }
++  tracker.SweepHotPages(1);
++  Check(tracker.HotPageCount() == 0 && tracker.ReadRangeSignature(address, 1) != before,
++        "whole-region hot sweep did not invalidate the affected read slice");
++  tracker.UntrackMemory(address, region);
++  Release(memory);
++}
++
+ // A signature over two regions moves when either region changes.
+ void TestRangeSignatureAcrossRegions() {
+   constexpr uintptr_t base = 0x0000000204000000ull;
+@@ -2969,6 +3083,10 @@
+     BenchmarkCleanUploads();
+     return 0;
+   }
++  g_read_range_signatures = argc == 2 && std::strcmp(argv[1], "--read-range-signatures") == 0;
++  TestReadRangeSignatureIsolationAndFallback();
++  TestReadRangeSignatureOwnershipTransitions();
++  TestReadRangeSignatureFaultAheadAndHotTransitions();
+   TestGuestRange();
+   TestRangeSet();
+   TestQueriesDoNotRequireMappedOwnership();
+diff --git a/tests/ReadRangeSerialsTests.cpp b/tests/ReadRangeSerialsTests.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/ReadRangeSerialsTests.cpp
+@@ -0,0 +1,106 @@
++#include "graphics/host_gpu/readRangeSerials.h"
++
++#include <atomic>
++#include <cstdio>
++#include <cstdlib>
++#include <future>
++#include <random>
++#include <thread>
++
++using Libs::Graphics::ReadRangeSerials;
++
++static void Check(bool value, const char* text) {
++	if (!value) {
++		std::fprintf(stderr, "ReadRangeSerialsTests: %s\n", text);
++		std::abort();
++	}
++}
++
++static void TestInitialAndAdjacentSlices() {
++	ReadRangeSerials serials;
++	for (size_t page = 0; page < ReadRangeSerials::RegionPages; ++page) {
++		Check(serials.Read(page) == 1, "initial slices must be valid and equal");
++	}
++	serials.Publish(16, 17, 2);
++	Check(serials.Read(15) == 1 && serials.Read(16) == 2 && serials.Read(31) == 2 &&
++	          serials.Read(32) == 1, "one-page change must affect its whole slice only");
++}
++
++static void TestBoundaryAndWholeRegion() {
++	ReadRangeSerials serials;
++	serials.Publish(15, 17, 2);
++	Check(serials.Read(0) == 2 && serials.Read(31) == 2 && serials.Read(32) == 1,
++	      "cross-slice change must invalidate both slices");
++	serials.Publish(1023, 1024, 3);
++	Check(serials.Read(1007) == 1 && serials.Read(1023) == 3, "last page boundary");
++	serials.Publish(0, 1024, 4);
++	for (size_t page = 0; page < 1024; ++page) {
++		Check(serials.Read(page) == 4, "whole-region invalidation missed a slice");
++	}
++}
++
++static void TestRandomAgainstPageModel() {
++	ReadRangeSerials serials;
++	std::array<uint64_t, ReadRangeSerials::RegionPages> model;
++	model.fill(1);
++	std::mt19937 random(0x30801002);
++	for (uint64_t serial = 2; serial < 10002; ++serial) {
++		const size_t first = random() % 1024;
++		const size_t last = first + 1 + random() % (1024 - first);
++		serials.Publish(first, last, serial);
++		for (size_t page = first; page < last; ++page) {
++			model[page] = serial;
++		}
++		for (size_t slice = 0; slice < ReadRangeSerials::Slices; ++slice) {
++			uint64_t expected = 1;
++			for (size_t page = slice * 16; page < (slice + 1) * 16; ++page) {
++				expected = expected > model[page] ? expected : model[page];
++			}
++			Check(serials.Read(slice * 16) == expected, "page-model mismatch");
++		}
++	}
++}
++
++static void TestConcurrentReadersAndPublishedState() {
++	ReadRangeSerials serials;
++	std::promise<void> start;
++	auto ready = start.get_future().share();
++	std::atomic<bool> done {false};
++	std::atomic<uint64_t> state {1};
++	std::thread writer([&] {
++		ready.wait();
++		for (uint64_t serial = 2; serial < 50002; ++serial) {
++			serials.Publish(16, 17, serial);
++			state.store(serial, std::memory_order_release);
++		}
++		done.store(true, std::memory_order_release);
++	});
++	std::array<std::thread, 3> readers;
++	for (auto& reader: readers) {
++		reader = std::thread([&] {
++			ready.wait();
++			uint64_t previous = 1;
++			do {
++				const auto observed_state = state.load(std::memory_order_acquire);
++				const auto observed_serial = serials.Read(16);
++				Check(observed_serial >= previous && observed_serial >= observed_state,
++				      "published state was visible ahead of its serial or serial regressed");
++				Check(serials.Read(15) == 1 && serials.Read(32) == 1,
++				      "neighboring slices changed during unrelated publications");
++				previous = observed_serial;
++			} while (!done.load(std::memory_order_acquire));
++		});
++	}
++	start.set_value();
++	writer.join();
++	for (auto& reader: readers) { reader.join(); }
++	Check(serials.Read(16) == 50001, "final publication missing");
++}
++
++int main() {
++	TestInitialAndAdjacentSlices();
++	TestBoundaryAndWholeRegion();
++	TestRandomAgainstPageModel();
++	TestConcurrentReadersAndPublishedState();
++	std::puts("ReadRangeSerialsTests: four cases passed (including 10000 page-model mutations)");
++}
+-- 
+2.55.0.windows.5

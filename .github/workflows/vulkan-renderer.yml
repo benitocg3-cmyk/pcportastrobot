@@ -1,10 +1,15 @@
-name: Upload consumer boundary preview
+name: Read binding range signature preview
 on:
   pull_request:
     paths:
       - 'Source/kyty-hybrid/0099-perf-mesh-subgroup-ballot-reuse.patch'
       - 'Source/kyty-hybrid/0100-perf-texture-gc-unprotect-batching.patch'
       - 'Source/kyty-hybrid/0101-perf-upload-dma-consumer-boundaries.patch'
+      - 'Source/kyty-hybrid/0102-perf-read-binding-range-signatures.patch'
+      - 'Tools/test-read-range-policy.py'
+      - 'Tools/run-native-memory-test.ps1'
+      - 'Tests/test_native_memory_wrapper.ps1'
+      - 'Tools/release/native-memory/**'
       - 'Tools/test-upload-consumer-policy.py'
       - 'Tools/build-vulkan-renderer.ps1'
       - 'Tools/renderer-symbol-report.py'
@@ -23,8 +28,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - name: Compile and run exact native scheduling helper from patch
-        run: python -I Tools/test-upload-consumer-policy.py
+      - name: Compile and run exact native scheduling and read-slice helpers
+        run: |
+          python -I Tools/test-upload-consumer-policy.py
+          python -I Tools/test-read-range-policy.py
   windows-renderer:
     needs: upload-consumer-policy
     runs-on: windows-2022
@@ -42,6 +49,8 @@ jobs:
         with:
           path: ${{ runner.temp }}/llvm-22.1.3
           key: llvm-22.1.3-windows-msvc-72ca54c3
+      - name: Validate isolated launcher modes without starting a game
+        run: ./Tests/test_native_memory_wrapper.ps1
       - name: Rebuild renderer with preserved runtime features and run CPU shader tests
         run: ./Tools/build-vulkan-renderer.ps1
       - uses: actions/cache/save@v4
@@ -51,12 +60,15 @@ jobs:
           key: llvm-22.1.3-windows-msvc-72ca54c3
       - uses: actions/upload-artifact@v4
         with:
-          name: AstroHybrid-Upload-Consumer-GPU-Windows-x64
+          name: AstroHybrid-Read-Range-GPU-Windows-x64
           path: |
             Build/vulkan-renderer/artifact/kyty_gpu.dll
             Build/vulkan-renderer/artifact/kyty_gpu.pdb
             Build/vulkan-renderer/artifact/RENDERER-*
             Build/vulkan-renderer/artifact/*.patch
+            Build/vulkan-renderer/artifact/Test_*.bat
+            Build/vulkan-renderer/artifact/Tools/run-native-memory-test.ps1
+            Build/vulkan-renderer/artifact/READ_BINDING_RANGE_SIGNATURES.md
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
