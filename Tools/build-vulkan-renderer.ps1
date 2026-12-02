@@ -66,9 +66,9 @@ Invoke-Checked git @('-C', $source, 'submodule', 'update', '--init', '--recursiv
 Invoke-Checked git @('-C', $source, 'config', 'user.name', 'AstroHybrid build')
 Invoke-Checked git @('-C', $source, 'config', 'user.email', 'build@localhost')
 $patches = @(Get-ChildItem -LiteralPath (Join-Path $root 'Source\kyty-hybrid') -Filter '*.patch' | Where-Object {
-    [int]$_.Name.Substring(0, 4) -le 97 -or $_.Name -in @('0099-perf-mesh-subgroup-ballot-reuse.patch', '0100-perf-texture-gc-unprotect-batching.patch', '0101-perf-upload-dma-consumer-boundaries.patch', '0102-perf-read-binding-range-signatures.patch')
+    [int]$_.Name.Substring(0, 4) -le 97 -or $_.Name -in @('0099-perf-mesh-subgroup-ballot-reuse.patch', '0100-perf-texture-gc-unprotect-batching.patch', '0101-perf-upload-dma-consumer-boundaries.patch', '0102-perf-read-binding-range-signatures.patch', '0103-perf-read-binding-pair-reuse.patch')
 } | Sort-Object Name)
-if ($patches.Count -ne 101) { throw "Expected 97 preserved runtime patches plus mesh reuse, GC batching, upload consumer boundaries and read range signatures; got $($patches.Count)" }
+if ($patches.Count -ne 102) { throw "Expected 97 preserved runtime patches plus mesh reuse, GC batching, upload consumer boundaries, read range signatures and binding pair reuse; got $($patches.Count)" }
 foreach ($patch in $patches) {
     Write-Host "Applying $($patch.Name)"
     Invoke-Checked git @('-C', $source, 'am', '--keep-cr', $patch.FullName)
@@ -106,9 +106,9 @@ $ninjaText = [IO.File]::ReadAllText((Join-Path $build 'build.ninja'))
 foreach ($define in 'KYTY_NGX=1', 'KYTY_STREAMLINE=1', 'KYTY_FFX=1') {
     if (-not $ninjaText.Contains($define)) { throw "Required renderer feature not compiled: $define" }
 }
-$targets = @('kyty_emulator', 'shader_cfg_tests', 'device_compat_tests', 'memory_tracker_tests', 'binding_path_tests', 'cp_recorder_tests', 'cp_sequencer_tests', 'page_manager_tests', 'image_cache_gc_policy_tests', 'upload_consumer_boundary_tests', 'read_range_serials_tests')
+$targets = @('kyty_emulator', 'shader_cfg_tests', 'device_compat_tests', 'memory_tracker_tests', 'binding_path_tests', 'cp_recorder_tests', 'cp_sequencer_tests', 'page_manager_tests', 'image_cache_gc_policy_tests', 'upload_consumer_boundary_tests', 'read_range_serials_tests', 'binding_pair_policy_tests', 'draw_prep_tests', 'profiler_counter_tests')
 Invoke-Checked cmake (@('--build', $build, '--target') + $targets + @('--parallel', [string]$Parallel))
-Invoke-Checked ctest @('--test-dir', $build, '--output-on-failure', '--timeout', '180', '-R', '^(shader_cfg|device_compat|memory_tracker|binding_path|cp_recorder|cp_sequencer|page_manager|image_cache_gc_policy|upload_consumer_boundary|memory_tracker_read_ranges|read_range_serials)$')
+Invoke-Checked ctest @('--test-dir', $build, '--output-on-failure', '--timeout', '180', '-R', '^(shader_cfg|device_compat|memory_tracker|binding_path|cp_recorder|cp_sequencer|page_manager|image_cache_gc_policy|upload_consumer_boundary|memory_tracker_read_ranges|read_range_serials|binding_pair_policy|draw_prep|profiler_counters)$')
 $shaderTests = @(Get-ChildItem -LiteralPath $build -Recurse -File -Filter shader_cfg_tests.exe)
 if ($shaderTests.Count -ne 1) { throw 'Expected one shader test executable' }
 Invoke-Checked $shaderTests[0].FullName @('--mesh-indirect-only')
@@ -137,8 +137,9 @@ $manifest = [ordered]@{
     ngx_streamline_commit = '625db07d4bca5abc67d781c42af7e7fb0761f1b6'
     fidelityfx_commit = '7539ae8b6568ad29ed78a753404351daf3b5cca7'
     dlss = $true; streamline = $true; fsr = $true; xess = 'preserved canonical source'
-    optimization = 'Opt-in 64 KiB signatures for small read-only bindings; preserve coarse write/ownership proofs and all runtime fixes'
-    opt_in = 'KYTY_READ_RANGE_SIGNATURES=1'; opt_out = 'KYTY_READ_RANGE_SIGNATURES=0'
+    optimization = 'Opt-in reuse of interleaved read binding preparations through two-way candidate selection; unchanged memo entry count and validity certificates'
+    opt_in = 'KYTY_BINDING_PAIR_REUSE=1'; opt_out = 'KYTY_BINDING_PAIR_REUSE=0'
+    read_range_opt_in = 'KYTY_READ_RANGE_SIGNATURES=1'; read_range_default = 'off'
     upload_consumer_opt_in = 'KYTY_UPLOAD_DMA_CONSUMER_CUT=1'; upload_consumer_default = 'off'
     default_mode = 'off'; gameplay_fps_gain_measured = $false
     dll_sha256 = (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash
@@ -149,9 +150,9 @@ $manifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $artif
 foreach ($patch in $patches) { Copy-Item -LiteralPath $patch.FullName -Destination $artifact }
 @'
 Experimental AstroHybrid GPU runtime. No game files are included.
-This adds opt-in 64 KiB read-binding signatures in kyty_gpu.dll.
-The new path is OFF by default. KYTY_READ_RANGE_SIGNATURES=1 enables it.
-Unset or KYTY_READ_RANGE_SIGNATURES=0 keeps coarse read signatures in this DLL.
+This adds opt-in reuse of interleaved read binding preparations in kyty_gpu.dll.
+The new path is OFF by default. KYTY_BINDING_PAIR_REUSE=1 enables it.
+Unset or KYTY_BINDING_PAIR_REUSE=0 keeps the previous direct memo mapping in this DLL.
 Keep the complete existing official runtime and its NVIDIA/AMD/Intel DLLs.
 Do not replace the DLL while the game is running. Back up the current DLL first.
 GPU visual correctness and FPS must still be compared on the target PC.
@@ -160,14 +161,14 @@ Existing host-before-signal guards and GPU waits are never disabled by this patc
 The installed engine has not been changed automatically. This is an experimental candidate.
 This patch does not change shader code generation. Compare warmed runs with identical settings.
 Source: https://github.com/benitocg3-cmyk/pcportastrobot (see fork_commit in manifest).
-Apply Source/kyty-hybrid/0001 through 0097, 0099, 0100, 0101 and 0102 to the pinned Kyty source.
+Apply Source/kyty-hybrid/0001 through 0097, 0099, 0100, 0101, 0102 and 0103 to the pinned Kyty source.
 '@ | Set-Content -LiteralPath (Join-Path $artifact 'RENDERER-README.txt') -Encoding UTF8
 Write-Host "Renderer ready: $dll"
 
 $helperDir = Join-Path $artifact 'Tools'
 New-Item -ItemType Directory -Path $helperDir -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $root 'Tools/run-native-memory-test.ps1') -Destination $helperDir
-foreach ($name in 'Test_reference.bat', 'Test_transferts.bat', 'Test_memoire.bat') {
-    Copy-Item -LiteralPath (Join-Path $root "Tools/release/native-memory/$name") -Destination $artifact
+foreach ($name in 'Test_preparation_reference.bat', 'Test_preparation.bat', 'LIRE_PREPARATION.txt') {
+    Copy-Item -LiteralPath (Join-Path $root "Tools/release/native-preparation/$name") -Destination $artifact
 }
-Copy-Item -LiteralPath (Join-Path $root 'Docs/READ_BINDING_RANGE_SIGNATURES.md') -Destination $artifact
+Copy-Item -LiteralPath (Join-Path $root 'Docs/BINDING_PAIR_REUSE.md') -Destination $artifact

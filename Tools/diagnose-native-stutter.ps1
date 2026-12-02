@@ -22,6 +22,7 @@ if ((Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash -ine $manifest.dll_s
 $flags = [ordered]@{
     KYTY_UPLOAD_DMA_CONSUMER_CUT = '0'
     KYTY_READ_RANGE_SIGNATURES = '0'
+    KYTY_BINDING_PAIR_REUSE = '0'
     KYTY_CP_COMMIT_STATS = '0'
     KYTY_CP_GAP_STATS = '1'
     KYTY_CP_GAP_STATS_INTERVAL_MS = '1000'

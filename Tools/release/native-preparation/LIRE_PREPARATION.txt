@@ -1,0 +1,27 @@
+ESSAI NATIF - REUTILISATION DE LA PREPARATION DES RESSOURCES
+
+Le moteur peut garder deux liaisons concurrentes par paire d'emplacements,
+au lieu de les evincer a chaque alternance. Le nombre d'entrees reste identique.
+Les controles de coherence memoire et de synchronisation sont conserves.
+Aucun effet ou objet n'est reduit. Aucun gain de FPS n'est encore valide.
+
+Installation uniquement apres accord, jeu et lanceur fermes :
+- Sauvegarder kyty_gpu.dll, kyty_gpu.pdb et RENDERER-BUILD-INFO.json de Build\RunHybrid.
+- Mettre les trois fichiers correspondants du paquet dans Build\RunHybrid.
+- Mettre les deux Test_preparation*.bat a cote de AstroHybrid.exe.
+- Copier Tools\run-native-memory-test.ps1 dans Tools (sauvegarder l'ancien).
+Le paquet contient la DLL compilee. Aucun fichier .patch n'est a appliquer.
+
+Test_preparation_reference.bat : meme DLL, nouvelle reutilisation desactivee.
+Test_preparation.bat : meme DLL, nouvelle reutilisation activee.
+Les deux anciens essais transferts/memoire restent desactives dans ces deux modes.
+
+Le lanceur normal s'ouvre. Conserver les memes reglages pour comparer.
+Le journal doit indiquer Binding pair reuse: on pour le nouvel essai.
+Verifier d'abord manette, eau, bulles, tissus et stabilite ; comparer ensuite une
+sequence echauffee avec deplacements, ennemis et destructions dans la meme zone.
+Fermer jeu et lanceur entre les deux modes. Ne pas supprimer les caches.
+La reference et les sauvegardes permettent de revenir au comportement precedent.
+
+Le compteur pair alternate hits indique des reutilisations certifiees de la seconde
+entree ; ce n'est pas un gain de FPS ni une mesure de temps economise.

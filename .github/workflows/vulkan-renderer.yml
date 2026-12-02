@@ -1,4 +1,4 @@
-name: Read binding range signature preview
+name: Read binding preparation reuse preview
 on:
   pull_request:
     paths:
@@ -6,10 +6,13 @@ on:
       - 'Source/kyty-hybrid/0100-perf-texture-gc-unprotect-batching.patch'
       - 'Source/kyty-hybrid/0101-perf-upload-dma-consumer-boundaries.patch'
       - 'Source/kyty-hybrid/0102-perf-read-binding-range-signatures.patch'
+      - 'Source/kyty-hybrid/0103-perf-read-binding-pair-reuse.patch'
+      - 'Tools/test-binding-pair-policy.py'
       - 'Tools/test-read-range-policy.py'
       - 'Tools/run-native-memory-test.ps1'
       - 'Tests/test_native_memory_wrapper.ps1'
       - 'Tools/release/native-memory/**'
+      - 'Tools/release/native-preparation/**'
       - 'Tools/test-upload-consumer-policy.py'
       - 'Tools/build-vulkan-renderer.ps1'
       - 'Tools/renderer-symbol-report.py'
@@ -32,6 +35,7 @@ jobs:
         run: |
           python -I Tools/test-upload-consumer-policy.py
           python -I Tools/test-read-range-policy.py
+          python -I Tools/test-binding-pair-policy.py
   windows-renderer:
     needs: upload-consumer-policy
     runs-on: windows-2022
@@ -60,15 +64,15 @@ jobs:
           key: llvm-22.1.3-windows-msvc-72ca54c3
       - uses: actions/upload-artifact@v4
         with:
-          name: AstroHybrid-Read-Range-GPU-Windows-x64
+          name: AstroHybrid-Preparation-Reuse-GPU-Windows-x64
           path: |
             Build/vulkan-renderer/artifact/kyty_gpu.dll
             Build/vulkan-renderer/artifact/kyty_gpu.pdb
             Build/vulkan-renderer/artifact/RENDERER-*
-            Build/vulkan-renderer/artifact/*.patch
-            Build/vulkan-renderer/artifact/Test_*.bat
+            Build/vulkan-renderer/artifact/Test_preparation*.bat
+            Build/vulkan-renderer/artifact/LIRE_PREPARATION.txt
             Build/vulkan-renderer/artifact/Tools/run-native-memory-test.ps1
-            Build/vulkan-renderer/artifact/READ_BINDING_RANGE_SIGNATURES.md
+            Build/vulkan-renderer/artifact/BINDING_PAIR_REUSE.md
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()

@@ -27,13 +27,14 @@ function global:Start-Process {
         File = $FilePath; Directory = $WorkingDirectory; Wait = $Wait.IsPresent
         Upload = $env:KYTY_UPLOAD_DMA_CONSUMER_CUT
         Read = $env:KYTY_READ_RANGE_SIGNATURES
+        Pair = $env:KYTY_BINDING_PAIR_REUSE
         Stats = $env:KYTY_BINDING_MEMO_STATS
     }
 }
 function Assert($Value, [string]$Message) { if (-not $Value) { throw $Message } }
-function Expect-Rejection([string]$Pattern) {
+function Expect-Rejection([string]$Pattern, [string]$Mode = 'memoire') {
     $before = $global:wrapperSeen.Count
-    try { & $helper -Mode memoire -InstallRoot $fixture } catch {
+    try { & $helper -Mode $Mode -InstallRoot $fixture } catch {
         Assert ($_.Exception.Message -like $Pattern) "Unexpected rejection: $_"
         Assert ($global:wrapperSeen.Count -eq $before) 'Rejected trial started a process'
         return
@@ -41,7 +42,7 @@ function Expect-Rejection([string]$Pattern) {
     throw "Expected rejection: $Pattern"
 }
 $previous = @{}
-foreach ($name in 'KYTY_UPLOAD_DMA_CONSUMER_CUT', 'KYTY_READ_RANGE_SIGNATURES', 'KYTY_BINDING_MEMO_STATS') {
+foreach ($name in 'KYTY_UPLOAD_DMA_CONSUMER_CUT', 'KYTY_READ_RANGE_SIGNATURES', 'KYTY_BINDING_PAIR_REUSE', 'KYTY_BINDING_MEMO_STATS') {
     $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
     [Environment]::SetEnvironmentVariable($name, 'inherited-sentinel', 'Process')
 }
@@ -51,8 +52,21 @@ try {
         $seen = $global:wrapperSeen[-1]
         Assert ($seen.Upload -eq $(if ($mode -eq 'transferts') { '1' } else { '0' })) 'Wrong upload mode'
         Assert ($seen.Read -eq $(if ($mode -eq 'memoire') { '1' } else { '0' })) 'Wrong read signature mode'
+        Assert ($seen.Pair -eq '0') 'Preparation experiment leaked into another mode'
         Assert ($seen.Stats -eq '1' -and $seen.Wait) 'Different statistics policy or missing wait'
         Assert ($seen.File -eq (Join-Path $fixture 'AstroHybrid.exe') -and $seen.Directory -eq $fixture) 'Wrong launcher/path'
+        foreach ($name in $previous.Keys) {
+            Assert ([Environment]::GetEnvironmentVariable($name, 'Process') -eq 'inherited-sentinel') 'Caller environment was not restored'
+        }
+    }
+    Expect-Rejection 'La DLL de preparation 0103*' 'preparation'
+    $manifest.patches += @{ name = '0103-perf-read-binding-pair-reuse.patch' }
+    $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $manifestFile -Encoding UTF8
+    foreach ($mode in 'preparation_reference', 'preparation') {
+        & $helper -Mode $mode -InstallRoot $fixture
+        $seen = $global:wrapperSeen[-1]
+        Assert ($seen.Upload -eq '0' -and $seen.Read -eq '0') 'Another experiment leaked into preparation trial'
+        Assert ($seen.Pair -eq $(if ($mode -eq 'preparation') { '1' } else { '0' })) 'Preparation mode not selected'
         foreach ($name in $previous.Keys) {
             Assert ([Environment]::GetEnvironmentVariable($name, 'Process') -eq 'inherited-sentinel') 'Caller environment was not restored'
         }
@@ -69,7 +83,7 @@ try {
     $manifest.dll_sha256 = 'wrong'
     $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $manifestFile -Encoding UTF8
     Expect-Rejection 'La DLL ne correspond pas*'
-    Write-Host 'Native launcher wrapper: 7 cases passed; all process launches mocked.'
+    Write-Host 'Native launcher wrapper: 10 cases passed; all process launches mocked.'
 } finally {
     foreach ($name in $previous.Keys) { [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process') }
 }

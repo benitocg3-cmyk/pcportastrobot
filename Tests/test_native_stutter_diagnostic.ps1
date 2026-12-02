@@ -49,7 +49,7 @@ function Expect-Rejection([string]$Pattern) {
     throw "Expected rejection: $Pattern"
 }
 $previous = @{}
-foreach ($name in 'KYTY_CP_COMMIT_STATS','KYTY_CP_GAP_STATS','KYTY_CP_GAP_STATS_INTERVAL_MS','KYTY_BINDING_MEMO_STATS','KYTY_UPLOAD_DMA_CONSUMER_CUT','KYTY_READ_RANGE_SIGNATURES') {
+foreach ($name in 'KYTY_CP_COMMIT_STATS','KYTY_CP_GAP_STATS','KYTY_CP_GAP_STATS_INTERVAL_MS','KYTY_BINDING_MEMO_STATS','KYTY_UPLOAD_DMA_CONSUMER_CUT','KYTY_READ_RANGE_SIGNATURES','KYTY_BINDING_PAIR_REUSE') {
     $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
     [Environment]::SetEnvironmentVariable($name, 'sentinel', 'Process')
 }
