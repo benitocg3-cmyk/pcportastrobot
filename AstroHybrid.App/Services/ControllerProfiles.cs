@@ -59,8 +59,9 @@ namespace AstroHybrid.App.Services
             "Native mode (USB, Puck or Bluetooth): both sticks, gyro/accelerometer, rumble and both touchpads. " +
             "The left and right pads cover the left and right halves of the PS5 touchpad. " +
             "R4 = A/Cross, L4 = X/Square, R5 = B/Circle, L5 = View/Back (right-stick tilt when gyro is off). " +
-            "Custom pad bindings take priority. For native features, disable Steam Input for this shortcut " +
-            "or exit Steam if it captures the controller. " +
+            "Custom pad bindings take priority. Exit Steam completely for native mode: its Desktop Layout " +
+            "can send duplicate keyboard/mouse input while the game reads the controller. " +
+            "Restart the game after changing vibration strength. Puck output settings are restored on normal exit. " +
             "Steam Input alternative: add AstroHybrid as a non-Steam game and use the Gamepad template. " +
             "It appears as an Xbox pad; use View/Back + right stick for tilt and configure extra inputs in Steam. " +
             "DualSense adaptive triggers, speaker and HD haptics are not provided by this profile.";

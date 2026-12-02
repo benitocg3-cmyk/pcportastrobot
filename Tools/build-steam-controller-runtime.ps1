@@ -108,9 +108,9 @@ $ninjaText = [IO.File]::ReadAllText((Join-Path $build 'build.ninja'))
 foreach ($define in 'KYTY_NGX=1', 'KYTY_STREAMLINE=1', 'KYTY_FFX=1') {
     if (-not $ninjaText.Contains($define)) { throw "Required renderer feature not compiled: $define" }
 }
-$targets = @('steam_controller_profile_tests', 'host_input_tests', 'controller_settings_tests')
+$targets = @('steam_controller_profile_tests', 'steam_controller_rumble_tests', 'host_input_tests', 'controller_settings_tests')
 Invoke-Checked cmake (@('--build', $build, '--target') + $targets + @('--parallel', [string]$Parallel))
-Invoke-Checked ctest @('--test-dir', $build, '--output-on-failure', '--timeout', '180', '-R', '^(steam_controller_profile|host_input(_steam_profile|_steam_custom)?|controller_settings)$')
+Invoke-Checked ctest @('--test-dir', $build, '--output-on-failure', '--timeout', '180', '-R', '^(steam_controller_(profile|rumble)|host_input(_steam_profile|_steam_custom)?|controller_settings)$')
 Invoke-Checked cmake @('--build', $build, '--target', 'kyty_emulator', '--parallel', [string]$Parallel)
 $artifact = Join-Path $work 'artifact'
 New-Item -ItemType Directory -Path $artifact -Force | Out-Null
