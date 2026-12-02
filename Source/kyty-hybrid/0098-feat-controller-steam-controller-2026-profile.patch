@@ -252,6 +252,47 @@ index 0000000..8e41a9f
 +}
 +
 +} // namespace Libs::SteamControllerProfile
+diff --git a/tests/ControllerSettingsTests.cpp b/tests/ControllerSettingsTests.cpp
+index 773551c..9d522a1 100644
+--- a/tests/ControllerSettingsTests.cpp
++++ b/tests/ControllerSettingsTests.cpp
+@@ -40,6 +40,20 @@ SDL_Gamepad* GetGamepadFromID(SDL_JoystickID id) {
+ SDL_GamepadType GetGamepadType(SDL_Gamepad*) {
+ 	return SDL_GAMEPAD_TYPE_PS5;
+ }
++SDL_PropertiesID GetGamepadProperties(SDL_Gamepad* pad) {
++	if (pad == nullptr) {
++		return 0;
++	}
++	// The production RGB guard queries SDL capabilities, including when a pad changes slots.
++	// These fake DualSense handles must expose their lightbar as well as their output methods.
++	static const SDL_PropertiesID properties = [] {
++		const auto result = SDL_CreateProperties();
++		Check(result != 0 && SDL_SetBooleanProperty(result, SDL_PROP_GAMEPAD_CAP_RGB_LED_BOOLEAN, true),
++		      "could not create the fake DualSense RGB capability");
++		return result;
++	}();
++	return properties;
++}
+ bool RumbleGamepad(SDL_Gamepad* pad, Uint16 large, Uint16 small, Uint32 duration) {
+ 	rumble.push_back({large, small, duration});
+ 	pad_rumble[reinterpret_cast<uintptr_t>(pad)] = rumble.back();
+@@ -71,6 +85,7 @@ void Delay(Uint32) {}
+ #define SDL_GetTicks                Fake::GetTicks
+ #define SDL_GetGamepadFromID        Fake::GetGamepadFromID
+ #define SDL_GetGamepadType          Fake::GetGamepadType
++#define SDL_GetGamepadProperties    Fake::GetGamepadProperties
+ #define SDL_RumbleGamepad           Fake::RumbleGamepad
+ #define SDL_SendGamepadEffect       Fake::SendGamepadEffect
+ #define SDL_SetGamepadLED           Fake::SetGamepadLED
+@@ -82,6 +97,7 @@ void Delay(Uint32) {}
+ #undef SDL_GetTicks
+ #undef SDL_GetGamepadFromID
+ #undef SDL_GetGamepadType
++#undef SDL_GetGamepadProperties
+ #undef SDL_RumbleGamepad
+ #undef SDL_SendGamepadEffect
+ #undef SDL_SetGamepadLED
 diff --git a/tests/HostInputTests.cpp b/tests/HostInputTests.cpp
 index 44b3c7b..bec8059 100644
 --- a/tests/HostInputTests.cpp
